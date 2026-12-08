@@ -200,7 +200,11 @@ const server=http.createServer(async(req,res)=>{try{
    if(u.pathname==='/api/owner/cancel'&&req.method==='POST'){const v=await body(req);run("UPDATE bookings SET status='cancelled' WHERE id=?",v.id);return json(res,200,{ok:true});}
   }
   if(u.pathname==='/api/slots'&&req.method==='GET'){
-   const list=query(`SELECT s.id,s.date,s.start,s.end,s.service FROM slots s WHERE s.service=? AND s.date=? AND NOT EXISTS(SELECT 1 FROM bookings b WHERE b.slot_id=s.id AND b.status IN ('confirmed','pending_payment')) ORDER BY s.start`,u.searchParams.get('service'),u.searchParams.get('date')).filter(s=>s.start>='07:30'&&s.end<='21:30'&&instant(s.date,s.start)>Date.now());return json(res,200,list);
+   const srv=u.searchParams.get('service')||'',dt=u.searchParams.get('date')||'';
+   const raw=dt
+    ?query(`SELECT s.id,s.date,s.start,s.end,s.service FROM slots s WHERE s.service=? AND s.date=? AND NOT EXISTS(SELECT 1 FROM bookings b WHERE b.slot_id=s.id AND b.status IN ('confirmed','pending_payment')) ORDER BY s.start`,srv,dt)
+    :query(`SELECT s.id,s.date,s.start,s.end,s.service FROM slots s WHERE s.service=? AND NOT EXISTS(SELECT 1 FROM bookings b WHERE b.slot_id=s.id AND b.status IN ('confirmed','pending_payment')) ORDER BY s.date,s.start`,srv);
+   const list=raw.filter(s=>s.start>='07:30'&&s.end<='21:30'&&instant(s.date,s.start)>Date.now());return json(res,200,list);
   }
   if(u.pathname==='/api/bookings'&&req.method==='POST'){
    const customer=customerFor(req,true);

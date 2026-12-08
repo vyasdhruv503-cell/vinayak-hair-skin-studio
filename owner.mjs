@@ -4,7 +4,7 @@ const OWNER_PASS = 'vinayakhairnai';
 const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const serviceName=id=>services.find(s=>s.id===id)?.name||id;
 const formatTime=t=>new Date('2000-01-01T'+t+':00+05:30').toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'numeric',minute:'2-digit'});
-services.forEach(s=>form.elements.service.add(new Option(s.name,s.id)));form.elements.date.min=today();form.elements.date.value=today();$('#filter-date').value=today();
+services.forEach(s=>form.elements.service.add(new Option(s.name,s.id)));form.elements.date.min=today();form.elements.date.value=today();$('#filter-date').value='';
 
 async function api(url,method='GET',body){
  const r=await fetch(url,{method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});
@@ -273,10 +273,18 @@ async function refresh(){
   }));
   if(!filtered.length)$('#slots').append(element('p','No slots for this date. Publish an appointment above.'));
 
-  // Render Customer Bookings
-  const filteredBookings=bookings.filter(b=>!date||b.date===date);
+  // Render Customer Bookings (pending_payment first, then upcoming confirmed, then rest)
+  const filteredBookings=bookings
+   .filter(b=>!date||b.date===date)
+   .slice()
+   .sort((a,b)=>{
+    const rank=x=>x.status==='pending_payment'?0:x.status==='confirmed'?1:2;
+    const dr=rank(a)-rank(b);
+    if(dr!==0)return dr;
+    return `${a.date} ${a.start}`.localeCompare(`${b.date} ${b.start}`);
+   });
   const bookingCount = $('#booking-count');
-  if (bookingCount) bookingCount.textContent = `${filteredBookings.length} booking${filteredBookings.length === 1 ? '' : 's'}`;
+  if (bookingCount) bookingCount.textContent = `${filteredBookings.length} booking${filteredBookings.length === 1 ? '' : 's'}${date ? ` · ${date}` : ' · All dates'}`;
   
   $('#bookings').replaceChildren(...filteredBookings.map(b=>{
    const item=element('div','','item'),info=element('div','');
@@ -533,6 +541,8 @@ if (payForm) {
 
 $('#refresh').onclick=refresh;
 $('#filter-date').onchange=refresh;
+if($('#filter-all'))$('#filter-all').onclick=()=>{$('#filter-date').value='';refresh();};
+if($('#filter-today'))$('#filter-today').onclick=()=>{$('#filter-date').value=today();refresh();};
 $('#logout').onclick=async()=>{
  sessionStorage.removeItem('vinayak_owner_session');
  try{await api('/api/logout','POST',{});}catch{}

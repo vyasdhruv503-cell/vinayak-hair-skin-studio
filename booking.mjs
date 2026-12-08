@@ -70,7 +70,19 @@ async function loadSlots(){
   else throw Error();
   if(n!==request)return;
   slots.forEach(x=>form.elements.slot.add(new Option(`${time(x.start)} – ${time(x.end)} · With the owner`,x.id)));
-  $('#availability').textContent=slots.length?'Available times published by the owner.':'No appointments published for this service on this date. Please try another date.';
+  if(slots.length){
+   $('#availability').textContent='Available times published by the owner.';
+  }else{
+   let nextDate=null;
+   try{const nr=await fetch('/api/slots?'+new URLSearchParams({service:s.id}));if(nr.ok){const ns=await nr.json();if(ns.length)nextDate=ns[0].date;}}catch{}
+   if(n!==request)return;
+   if(nextDate){
+    const btn=document.createElement('button');btn.type='button';btn.className='text-button';btn.textContent=`Jump to ${nextDate} →`;btn.style.marginLeft='8px';btn.onclick=()=>{form.elements.date.value=nextDate;loadSlots();};
+    $('#availability').replaceChildren(document.createTextNode(`No appointments on ${form.elements.date.value}. Next available: `),btn);
+   }else{
+    $('#availability').textContent='No appointments published for this service on this date. Please try another date.';
+   }
+  }
  }catch{if(n===request)$('#availability').textContent='Booking is currently unavailable. Please try again later.'}
 }
 form.elements.service.onchange=loadSlots;form.elements.date.onchange=loadSlots;form.elements.slot.onchange=()=>{$('#confirm').disabled=!form.elements.slot.value};
@@ -148,7 +160,19 @@ async function plannerSlots(){
   if(version!==plannerRequest)return;
   slots.forEach(s=>planner.elements.slot.add(new Option(`${time(s.start)} – ${time(s.end)}`,s.id)));
   planner.elements.slot.disabled=!slots.length;
-  $('#planner-status').textContent=slots.length?'Select your time, then continue to enter your contact details. All times are IST.':'No available times for this service on this date. Please try another date. The owner publishes availability daily.';
+  if(slots.length){
+   $('#planner-status').textContent='Select your time, then continue to enter your contact details. All times are IST.';
+  }else{
+   let nextDate=null;
+   try{const nr=await fetch('/api/slots?'+new URLSearchParams({service}));if(nr.ok){const ns=await nr.json();if(ns.length)nextDate=ns[0].date;}}catch{}
+   if(version!==plannerRequest)return;
+   if(nextDate){
+    const btn=document.createElement('button');btn.type='button';btn.className='text-button';btn.textContent=`View ${nextDate} slots →`;btn.style.marginLeft='8px';btn.onclick=()=>{planner.elements.date.value=nextDate;plannerSlots();};
+    $('#planner-status').replaceChildren(document.createTextNode(`No slots on ${date}. Next available: `),btn);
+   }else{
+    $('#planner-status').textContent='No available times for this service on this date. Please try another date. The owner publishes availability daily.';
+   }
+  }
  }catch{if(version===plannerRequest)$('#planner-status').textContent='Unable to load appointment times. Please try again later.';}
 }
 planner.elements.service.onchange=plannerSlots;planner.elements.date.onchange=plannerSlots;

@@ -39,7 +39,7 @@ async function load({fromLogin=false}={}){
   localStorage.removeItem('vinayak_customer');
   if(resumeBooking())return;
   $('#auth').hidden=true;$('#dashboard').hidden=false;showCustomer();$('#appointments').textContent='Loading your appointments…';$('#booking-stats').replaceChildren();
-  try{bookings=await api('/api/customer/bookings');}catch{bookings=JSON.parse(localStorage.getItem('vinayak_bookings')||'[]');}
+  try{bookings=await api('/api/customer/bookings');}catch(be){if(be.status===404||!be.status)bookings=JSON.parse(localStorage.getItem('vinayak_bookings')||'[]');else throw be;}
   render();$('#profile-error').textContent='';
  }catch(e){
   if(e.status===401){

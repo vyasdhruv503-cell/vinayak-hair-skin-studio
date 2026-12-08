@@ -260,10 +260,14 @@ async function route(req: Request, context: Context): Promise<Response> {
   }
   if (path === "/api/slots" && method === "GET") {
     const service = url.searchParams.get("service") || "", date = url.searchParams.get("date") || "";
+    const whereClause = date
+      ? and(eq(slots.service, service), eq(slots.date, date),
+        sql`NOT EXISTS (SELECT 1 FROM ${bookings} WHERE ${bookings.slotId} = ${slots.id} AND ${bookings.status} IN ('confirmed', 'pending_payment'))`)
+      : and(eq(slots.service, service),
+        sql`NOT EXISTS (SELECT 1 FROM ${bookings} WHERE ${bookings.slotId} = ${slots.id} AND ${bookings.status} IN ('confirmed', 'pending_payment'))`);
     const rows = await db.select({ id: slots.id, date: slots.date, start: slots.start, end: slots.end, service: slots.service }).from(slots)
-      .where(and(eq(slots.service, service), eq(slots.date, date),
-        sql`NOT EXISTS (SELECT 1 FROM ${bookings} WHERE ${bookings.slotId} = ${slots.id} AND ${bookings.status} IN ('confirmed', 'pending_payment'))`))
-      .orderBy(asc(slots.start));
+      .where(whereClause)
+      .orderBy(asc(slots.date), asc(slots.start));
     return json(200, rows.filter((s) => s.start >= "07:30" && s.end <= "21:30" && instant(s.date, s.start) > Date.now()));
   }
 
