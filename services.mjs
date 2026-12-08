@@ -15,3 +15,12 @@ export const services = [
   {id:'skin',name:'Personalised skin treatments',category:'Skin care'}
 ];
 export function priceLabel(s){return s.price ? `${s.from?'From ':''}₹${s.price}` : 'Price on consultation'}
+export function advanceAmount(s){
+  if (!s) return 0;
+  if (s.price && s.price < 200) return s.price;
+  return 200;
+}
+export function advanceLabel(s){
+  const amount = advanceAmount(s);
+  return amount ? `₹${amount} advance` : '';
+}

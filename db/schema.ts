@@ -41,6 +41,9 @@ export const bookings = pgTable("bookings", {
   email: text().notNull().default(""),
   notes: text().notNull().default(""),
   status: text().notNull().default("confirmed"),
+  paymentAmount: integer("payment_amount").notNull().default(0),
+  paymentUtr: text("payment_utr").notNull().default(""),
+  paymentStatus: text("payment_status").notNull().default("not_required"),
   created: timestamp("created", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   uniqueIndex("one_booking_per_slot").on(t.slotId).where(sql`status = 'confirmed'`),

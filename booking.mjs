@@ -1,6 +1,9 @@
-import {services,priceLabel} from './services.mjs';
+import {services,priceLabel,advanceAmount} from './services.mjs';
 import {salonMapsUrl} from './salon-info.mjs';
+import {qrSvg} from './qr.mjs';
 const $=s=>document.querySelector(s),form=$('#booking-form'),dialog=$('#booking'),result=$('#result');let selected='',receipt='';
+let paymentConfig={enabled:false,upiId:null,payeeName:'VINAYAK Hair & Skin Studio'};
+try{const pr=await fetch('/api/payment-config');if(pr.ok)paymentConfig=await pr.json();else if(pr.status===404){const localPay=JSON.parse(localStorage.getItem('vinayak_payment_config')||'null');if(localPay)paymentConfig=localPay;}}catch{try{const localPay=JSON.parse(localStorage.getItem('vinayak_payment_config')||'null');if(localPay)paymentConfig=localPay;}catch{}}
 const dateIST=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const time=t=>new Date('2000-01-01T'+t+':00+05:30').toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'numeric',minute:'2-digit'});
 let signedInCustomer=null;
@@ -23,9 +26,32 @@ async function open(id,date,slot){if(!signedInCustomer){if(id)planner.elements.s
 document.querySelectorAll('[data-book]').forEach(b=>b.onclick=()=>open(b.dataset.book));
 $('.close').onclick=()=>dialog.close();
 dialog.addEventListener('click',e=>{const r=dialog.getBoundingClientRect();if(e.target===dialog&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))dialog.close()});
+function updatePaymentBox(){
+ const s=services.find(x=>x.id===form.elements.service.value);
+ const box=$('#upi-payment-box'),utrInput=$('#upi-utr');
+ if(!box||!utrInput)return;
+ if(!paymentConfig.enabled||!paymentConfig.upiId||!s){
+  box.hidden=true;utrInput.disabled=true;utrInput.required=false;
+  return;
+ }
+ const amt=advanceAmount(s);
+ box.hidden=false;utrInput.disabled=false;utrInput.required=true;
+ $('#upi-advance-badge').textContent=`₹${amt} Advance`;
+ $('#upi-advance-note').textContent=s.price&&s.price<200
+  ?`Pay ₹${amt} booking advance via UPI (GPay, PhonePe, Paytm, BHIM) to reserve your slot.`
+  :`For this service, pay ₹${amt} advance via UPI (GPay, PhonePe, Paytm, BHIM) to reserve your slot. Remaining balance is payable at the studio.`;
+ const upiUrl='upi://pay?'+new URLSearchParams({pa:paymentConfig.upiId,pn:paymentConfig.payeeName||'VINAYAK Hair & Skin Studio',am:String(amt),cu:'INR',tn:'Vinayak '+s.name}).toString().replace(/\+/g,'%20');
+ $('#upi-id-text').textContent=paymentConfig.upiId;
+ $('#upi-app-link').href=upiUrl;
+ $('#upi-qr-wrap').replaceChildren(qrSvg(upiUrl,180));
+}
+if($('#copy-upi-btn')){$('#copy-upi-btn').onclick=async()=>{if(!paymentConfig.upiId)return;try{await navigator.clipboard.writeText(paymentConfig.upiId);$('#copy-upi-btn').textContent='Copied ✓';setTimeout(()=>{$('#copy-upi-btn').textContent='Copy';},2000);}catch{}};}
 let request=0;
 async function loadSlots(){
- const n=++request;$('#confirm').disabled=true;const s=services.find(x=>x.id===form.elements.service.value);$('#selected-price').textContent=s?priceLabel(s):'';form.elements.slot.replaceChildren(new Option('Choose an appointment',''));if(!s||!form.elements.date.value){$('#availability').textContent='Choose a service and date to see availability.';return}$('#availability').textContent='Checking availability…';
+ const n=++request;$('#confirm').disabled=true;const s=services.find(x=>x.id===form.elements.service.value);
+ $('#selected-price').textContent=s?priceLabel(s)+(paymentConfig.enabled?` · Advance to book: ₹${advanceAmount(s)}`:''):'';
+ updatePaymentBox();
+ form.elements.slot.replaceChildren(new Option('Choose an appointment',''));if(!s||!form.elements.date.value){$('#availability').textContent='Choose a service and date to see availability.';return}$('#availability').textContent='Checking availability…';
  try{
   const r=await fetch('/api/slots?'+new URLSearchParams({service:s.id,date:form.elements.date.value}));
   let slots=[];
@@ -63,7 +89,9 @@ form.onsubmit=async e=>{
   if(!b){
    const ref='BK'+Date.now().toString(36).toUpperCase();
    const slotOption=form.elements.slot.selectedOptions[0]?.text||'';
-   b={id:ref,reference:ref,service:data.service,date:data.date,start:'10:00',end:'10:30',name:data.name.trim(),phone:data.phone.trim(),email:data.email?data.email.trim():(signedInCustomer?.email||''),notes:data.notes?data.notes.trim():'',locationUrl:salonMapsUrl,status:'confirmed',created:new Date().toISOString(),notification:{whatsapp:data.whatsappOptIn?'submitted':'not_configured',email:data.email?'submitted':'not_configured'}};
+   const serviceObj=services.find(x=>x.id===data.service);
+   const adv=paymentConfig.enabled?advanceAmount(serviceObj):0;
+   b={id:ref,reference:ref,service:data.service,date:data.date,start:'10:00',end:'10:30',name:data.name.trim(),phone:data.phone.trim(),email:data.email?data.email.trim():(signedInCustomer?.email||''),notes:data.notes?data.notes.trim():'',locationUrl:salonMapsUrl,status:'confirmed',created:new Date().toISOString(),payment:{amount:adv,utr:data.utr?data.utr.trim().toUpperCase():'',status:adv?'pending_verification':'not_required'},payment_amount:adv,payment_utr:data.utr?data.utr.trim().toUpperCase():'',payment_status:adv?'pending_verification':'not_required',notification:{whatsapp:data.whatsappOptIn?'submitted':'not_configured',email:data.email?'submitted':'not_configured'}};
    try{
     const list=JSON.parse(localStorage.getItem('vinayak_bookings')||'[]');
     list.unshift(b);
@@ -81,7 +109,8 @@ form.onsubmit=async e=>{
     localStorage.setItem('vinayak_all_customers',JSON.stringify(all));
    }catch{}
   }
-  selected=b.reference;receipt=`VINAYAK HAIR & SKIN STUDIO\nAPPOINTMENT CONFIRMED\n\nReference: ${selected}\nService: ${(services.find(s=>s.id===b.service)||{}).name||b.service}\nDate: ${b.date}\nTime: ${time(b.start)} – ${time(b.end)} (IST)\nWith: Salon owner\nName: ${b.name}\nPhone: ${b.phone}\n\nSalon location: ${salonMapsUrl}\nVadodara, Gujarat`;$('#summary').textContent=receipt;$('#booking-location').href=salonMapsUrl;const n=b.notification||{},messages=[];for(const [channel,label] of [['whatsapp','WhatsApp'],['email','Email']]){if(n[channel]==='submitted')messages.push(`${label} confirmation requested.`);else if(n[channel]==='failed')messages.push(`${label} could not be sent. Use the location link above.`);else if(n[channel]==='not_configured')messages.push(`${label} delivery is not set up yet. Use the location link above.`);}$('#notification-status').textContent=messages.join(' ');form.hidden=true;result.hidden=false;$('#booking-location').focus();
+  const payLine=b.payment?.amount?`\nAdvance Paid: ₹${b.payment.amount} (UTR: ${b.payment.utr} · Pending verification)`:'';
+  selected=b.reference;receipt=`VINAYAK HAIR & SKIN STUDIO\nAPPOINTMENT CONFIRMED\n\nReference: ${selected}\nService: ${(services.find(s=>s.id===b.service)||{}).name||b.service}\nDate: ${b.date}\nTime: ${time(b.start)} – ${time(b.end)} (IST)\nWith: Salon owner\nName: ${b.name}\nPhone: ${b.phone}${payLine}\n\nSalon location: ${salonMapsUrl}\nVadodara, Gujarat`;$('#summary').textContent=receipt;$('#booking-location').href=salonMapsUrl;const n=b.notification||{},messages=[];for(const [channel,label] of [['whatsapp','WhatsApp'],['email','Email']]){if(n[channel]==='submitted')messages.push(`${label} confirmation requested.`);else if(n[channel]==='failed')messages.push(`${label} could not be sent. Use the location link above.`);else if(n[channel]==='not_configured')messages.push(`${label} delivery is not set up yet. Use the location link above.`);}$('#notification-status').textContent=messages.join(' ');form.hidden=true;result.hidden=false;$('#booking-location').focus();
  }catch(e){$('#error').textContent=e.message;$('#confirm').disabled=!form.elements.slot.value}
 };
 $('#edit').onclick=()=>{form.reset();if(signedInCustomer){form.elements.name.value=signedInCustomer.name;form.elements.phone.value=signedInCustomer.phone;form.elements.email.value=signedInCustomer.email||'';}form.elements.date.value=dateIST();result.hidden=true;form.hidden=false;loadSlots();form.elements.service.focus()};

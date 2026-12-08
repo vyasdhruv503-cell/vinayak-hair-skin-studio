@@ -4,7 +4,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomBytes,randomUUID,scryptSync,timingSafeEqual,createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import {services} from './services.mjs';
+import {advanceAmount,services} from './services.mjs';
 import {getGoogleRating} from './google-rating.mjs';
 import {verifyGoogleIdToken} from './google-auth.mjs';
 import {sendBookingNotifications} from './notifications.mjs';
@@ -33,10 +33,25 @@ db.exec(`CREATE TABLE IF NOT EXISTS customers (id TEXT PRIMARY KEY,username TEXT
 if(!db.prepare('PRAGMA table_info(bookings)').all().some(c=>c.name==='customer_id'))db.exec('ALTER TABLE bookings ADD COLUMN customer_id TEXT REFERENCES customers(id)');
 if(!db.prepare('PRAGMA table_info(customers)').all().some(c=>c.name==='email'))db.exec("ALTER TABLE customers ADD COLUMN email TEXT NOT NULL DEFAULT ''");
 if(!db.prepare('PRAGMA table_info(bookings)').all().some(c=>c.name==='email'))db.exec("ALTER TABLE bookings ADD COLUMN email TEXT NOT NULL DEFAULT ''");
+if(!db.prepare('PRAGMA table_info(bookings)').all().some(c=>c.name==='payment_amount'))db.exec('ALTER TABLE bookings ADD COLUMN payment_amount INTEGER NOT NULL DEFAULT 0');
+if(!db.prepare('PRAGMA table_info(bookings)').all().some(c=>c.name==='payment_utr'))db.exec("ALTER TABLE bookings ADD COLUMN payment_utr TEXT NOT NULL DEFAULT ''");
+if(!db.prepare('PRAGMA table_info(bookings)').all().some(c=>c.name==='payment_status'))db.exec("ALTER TABLE bookings ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'not_required'");
 db.exec('CREATE INDEX IF NOT EXISTS customer_bookings ON bookings(customer_id)');
 db.exec('CREATE TABLE IF NOT EXISTS google_accounts(sub TEXT PRIMARY KEY,customer_id TEXT NOT NULL UNIQUE REFERENCES customers(id))');
 db.exec('CREATE TABLE IF NOT EXISTS gallery(id TEXT PRIMARY KEY,title TEXT NOT NULL,filename TEXT NOT NULL,mime TEXT NOT NULL,published INTEGER NOT NULL DEFAULT 1,created TEXT NOT NULL)');
+const UPI_RE=/^[a-zA-Z0-9._-]{2,256}@[a-zA-Z0-9]{2,64}$/,UTR_RE=/^[A-Za-z0-9]{8,35}$/;
 const currentOffer=()=>{const saved=row('SELECT value FROM settings WHERE key=?','homepage_offer');return saved?JSON.parse(saved.value):null;};
+const currentPaymentConfig=()=>{
+ const saved=row('SELECT value FROM settings WHERE key=?','payment_settings');
+ if(saved){
+  try{
+   const parsed=JSON.parse(saved.value),upiId=typeof parsed.upiId==='string'?parsed.upiId.trim():'',payeeName=(typeof parsed.payeeName==='string'&&parsed.payeeName.trim())?parsed.payeeName.trim().slice(0,60):'VINAYAK Hair & Skin Studio';
+   return {enabled:Boolean(parsed.enabled)&&UPI_RE.test(upiId),upiId:upiId||null,payeeName};
+  }catch{}
+ }
+ const envUpi=(process.env.SALON_UPI_ID||'').trim(),envName=(process.env.SALON_UPI_NAME||'VINAYAK Hair & Skin Studio').trim().slice(0,60);
+ return {enabled:UPI_RE.test(envUpi),upiId:UPI_RE.test(envUpi)?envUpi:null,payeeName:envName};
+};
 const sessions=new Map(),attempts=new Map();
 const customerSessions=new Map(),customerAttempts=new Map();
 const query=(s,...args)=>db.prepare(s).all(...args);
@@ -83,6 +98,7 @@ const server=http.createServer(async(req,res)=>{try{
   if(u.pathname==='/api/status'&&req.method==='GET')return json(res,200,{configured:configured(),timezone:'Asia/Kolkata'});
   if(u.pathname==='/api/google-rating'&&req.method==='GET')return json(res,200,await getGoogleRating());
   if(u.pathname==='/api/offer'&&req.method==='GET'){const offer=currentOffer(),today=new Date(Date.now()+19800000).toISOString().slice(0,10);return json(res,200,{offer:offer?.published&&offer.expires>=today?offer:null});}
+  if(u.pathname==='/api/payment-config'&&req.method==='GET')return json(res,200,currentPaymentConfig());
   if(u.pathname==='/api/gallery'&&req.method==='GET')return json(res,200,query('SELECT id,title,created FROM gallery WHERE published=1 ORDER BY created DESC').map(p=>({...p,url:'/media/gallery/'+p.id})));
   if(u.pathname==='/api/customer/google-config'&&req.method==='GET')return json(res,200,{clientId:googleClientId||null});
   if(u.pathname==='/api/customer/google-login'&&req.method==='POST'){
@@ -123,7 +139,7 @@ const server=http.createServer(async(req,res)=>{try{
   if(u.pathname==='/api/customer/logout'&&req.method==='POST'){customerSessions.delete(customerToken(req));return json(res,200,{ok:true},{'Set-Cookie':customerCookie('',0)});}
   if(u.pathname==='/api/customer/profile'&&req.method==='GET'){const c=customerFor(req,true);return json(res,200,{customer:c});}
   if(u.pathname==='/api/customer/profile'&&req.method==='PUT'){const c=customerFor(req,true),v=await body(req);customerDetails(v);run('UPDATE customers SET name=?,phone=? WHERE id=?',v.name.trim(),v.phone.trim(),c.id);return json(res,200,{customer:row(`SELECT c.id,c.username,c.name,c.phone,c.email,c.created,CASE WHEN g.sub IS NOT NULL THEN 'google' ELSE 'password' END AS provider FROM customers c LEFT JOIN google_accounts g ON g.customer_id=c.id WHERE c.id=?`,c.id)});}
-  if(u.pathname==='/api/customer/bookings'&&req.method==='GET'){const c=customerFor(req,true);return json(res,200,query('SELECT b.id,b.name,b.status,b.created,s.service,s.date,s.start,s.end FROM bookings b JOIN slots s ON s.id=b.slot_id WHERE b.customer_id=? ORDER BY s.date DESC,s.start DESC',c.id));}
+  if(u.pathname==='/api/customer/bookings'&&req.method==='GET'){const c=customerFor(req,true);return json(res,200,query('SELECT b.id,b.name,b.status,b.created,b.payment_amount,b.payment_utr,b.payment_status,s.service,s.date,s.start,s.end FROM bookings b JOIN slots s ON s.id=b.slot_id WHERE b.customer_id=? ORDER BY s.date DESC,s.start DESC',c.id));}
   if(u.pathname==='/api/login'&&req.method==='POST'){
    const v=await body(req),ip=req.socket.remoteAddress,attempt=attempts.get(ip)||{count:0,until:0};if(attempt.until>Date.now())fail(429,'Too many attempts. Try again in 15 minutes.');
    if(!configured()){
@@ -170,7 +186,16 @@ const server=http.createServer(async(req,res)=>{try{
     }catch(e){db.exec('ROLLBACK');throw e;}
    }
    if(u.pathname==='/api/owner/slots'&&req.method==='DELETE'){const v=await body(req);if(row('SELECT id FROM bookings WHERE slot_id=?',v.id))fail(409,'This slot has a booking record and cannot be deleted.');run('DELETE FROM slots WHERE id=?',v.id);return json(res,200,{ok:true});}
+   if(u.pathname==='/api/owner/payment'&&req.method==='GET')return json(res,200,{payment:currentPaymentConfig()});
+   if(u.pathname==='/api/owner/payment'&&req.method==='POST'){
+    const v=await body(req),upiId=typeof v.upiId==='string'?v.upiId.trim():'',payeeName=(typeof v.payeeName==='string'&&v.payeeName.trim())?v.payeeName.trim().slice(0,60):'VINAYAK Hair & Skin Studio',enabled=Boolean(v.enabled);
+    if(typeof v.enabled!=='boolean'||(enabled&&!UPI_RE.test(upiId))||(upiId&&!UPI_RE.test(upiId)))fail(400,'Enter a valid UPI ID (e.g. name@okicici or 9876543210@ybl).');
+    const payment={upiId:upiId||null,payeeName,enabled:enabled&&UPI_RE.test(upiId)};
+    run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value','payment_settings',JSON.stringify(payment));
+    return json(res,200,{payment});
+   }
    if(u.pathname==='/api/owner/bookings'&&req.method==='GET')return json(res,200,query(`SELECT b.*,s.service,s.date,s.start,s.end FROM bookings b JOIN slots s ON s.id=b.slot_id ORDER BY s.date,s.start`));
+   if(u.pathname==='/api/owner/payment-status'&&req.method==='POST'){const v=await body(req);if(typeof v.id!=='string'||!['verified','pending_verification','rejected'].includes(v.status))fail(400,'Choose a booking and valid payment status.');run('UPDATE bookings SET payment_status=? WHERE id=?',v.status,v.id);return json(res,200,{ok:true,status:v.status});}
    if(u.pathname==='/api/owner/cancel'&&req.method==='POST'){const v=await body(req);run("UPDATE bookings SET status='cancelled' WHERE id=?",v.id);return json(res,200,{ok:true});}
   }
   if(u.pathname==='/api/slots'&&req.method==='GET'){
@@ -183,10 +208,17 @@ const server=http.createServer(async(req,res)=>{try{
    const email=v.email===undefined?customer.email||'':v.email.trim().toLowerCase();
    if(email.length>254||(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))||(v.whatsappOptIn!==undefined&&typeof v.whatsappOptIn!=='boolean'))fail(400,'Enter a valid email address and notification preference.');
    if(!configured())fail(503,'The owner has not opened bookings yet.');
+   const payConfig=currentPaymentConfig(),utr=typeof v.utr==='string'?v.utr.trim().toUpperCase():'';
+   if(payConfig.enabled&&!UTR_RE.test(utr))fail(400,'Enter a valid UPI Transaction ID / UTR (8–35 letters or digits) after completing the advance payment.');
+   if(!payConfig.enabled&&utr&&!UTR_RE.test(utr))fail(400,'Enter a valid UPI Transaction ID / UTR (8–35 letters or digits).');
    let booking;db.exec('BEGIN IMMEDIATE');try{
     const s=row('SELECT * FROM slots WHERE id=?',v.slot);if(!s||s.start<'07:30'||s.end>'21:30'||instant(s.date,s.start)<=Date.now())fail(409,'This appointment is no longer available.');
     if(row("SELECT id FROM bookings WHERE slot_id=? AND status='confirmed'",s.id))fail(409,'That slot was just booked. Please choose another.');
-    const id=randomUUID();run('INSERT INTO bookings(id,slot_id,name,phone,notes,created,customer_id,email) VALUES(?,?,?,?,?,?,?,?)',id,s.id,v.name.trim(),v.phone.trim(),v.notes,new Date().toISOString(),customer.id,email);db.exec('COMMIT');booking={...s,id,name:v.name.trim(),phone:v.phone.trim(),notes:v.notes,slot_id:s.id,reference:id};
+    if(utr&&row("SELECT id FROM bookings WHERE payment_utr=? AND status='confirmed'",utr))fail(409,'This UPI Transaction ID has already been used for another booking.');
+    const serviceObj=services.find(svc=>svc.id===s.service);
+    const paymentAmount=payConfig.enabled?advanceAmount(serviceObj):0;
+    const paymentStatus=payConfig.enabled?'pending_verification':'not_required';
+    const id=randomUUID();run('INSERT INTO bookings(id,slot_id,name,phone,notes,created,customer_id,email,payment_amount,payment_utr,payment_status) VALUES(?,?,?,?,?,?,?,?,?,?,?)',id,s.id,v.name.trim(),v.phone.trim(),v.notes,new Date().toISOString(),customer.id,email,paymentAmount,payConfig.enabled?utr:'',paymentStatus);db.exec('COMMIT');booking={...s,id,name:v.name.trim(),phone:v.phone.trim(),notes:v.notes,slot_id:s.id,reference:id,payment:{amount:paymentAmount,utr:payConfig.enabled?utr:'',status:paymentStatus}};
    }catch(e){db.exec('ROLLBACK');throw e;}
    const notification=await sendBookingNotifications({...booking,service:services.find(s=>s.id===booking.service).name},{email,whatsappOptIn:v.whatsappOptIn===true});
    return json(res,201,{...booking,locationUrl:salonMapsUrl,notification});
@@ -194,7 +226,7 @@ const server=http.createServer(async(req,res)=>{try{
   fail(404,'Not found.');
  }
  if(u.pathname.startsWith('/media/gallery/')&&req.method==='GET'){const id=u.pathname.slice('/media/gallery/'.length);if(!/^[a-f0-9-]{36}$/.test(id))fail(404,'Photo not found.');const p=row('SELECT * FROM gallery WHERE id=?',id);if(!p)fail(404,'Photo not found.');if(!p.published)authorised(req);const file=path.join(dataDir,'gallery',path.basename(p.filename));if(!fs.existsSync(file))fail(404,'Photo not found.');res.writeHead(200,{'Content-Type':p.mime,'Cache-Control':'no-store'});return fs.createReadStream(file).pipe(res);}
- const files={'/':'index.html','/index.html':'index.html','/logo.jpg':'logo.jpg','/booking.mjs':'booking.mjs','/services.mjs':'services.mjs','/salon-info.mjs':'salon-info.mjs','/owner.html':'owner.html','/owner.mjs':'owner.mjs','/profile.html':'profile.html','/profile.mjs':'profile.mjs','/gallery.html':'gallery.html','/gallery.mjs':'gallery.mjs','/home-gallery.mjs':'home-gallery.mjs','/home-content.mjs':'home-content.mjs','/owner-offer.mjs':'owner-offer.mjs','/google-login.mjs':'google-login.mjs','/rating.mjs':'rating.mjs','/site-info.html':'site-info.html','/owner-gallery.mjs':'owner-gallery.mjs'};
+ const files={'/':'index.html','/index.html':'index.html','/logo.jpg':'logo.jpg','/booking.mjs':'booking.mjs','/services.mjs':'services.mjs','/salon-info.mjs':'salon-info.mjs','/qr.mjs':'qr.mjs','/owner.html':'owner.html','/owner.mjs':'owner.mjs','/profile.html':'profile.html','/profile.mjs':'profile.mjs','/gallery.html':'gallery.html','/gallery.mjs':'gallery.mjs','/home-gallery.mjs':'home-gallery.mjs','/home-content.mjs':'home-content.mjs','/owner-offer.mjs':'owner-offer.mjs','/google-login.mjs':'google-login.mjs','/rating.mjs':'rating.mjs','/site-info.html':'site-info.html','/owner-gallery.mjs':'owner-gallery.mjs'};
  for(const name of ['manifest.webmanifest','sw.js','app.mjs','app.css','install.html','offline.html','app-icon-180.png','app-icon-192.png','app-icon-512.png'])files['/'+name]=name;
  if(u.pathname==='/sw.js')res.setHeader('Service-Worker-Allowed','/');
  const file=files[u.pathname];if(!file||!['GET','HEAD'].includes(req.method))fail(404,'Not found.');

@@ -6,7 +6,7 @@ import { db } from "../../db/index.js";
 import { bookings, customers, gallery, googleAccounts, loginAttempts, sessions, settings, slots } from "../../db/schema.js";
 // Shared modules from the original site (also used by the browser / unit tests).
 // @ts-ignore - plain ES modules without type declarations
-import { services } from "../../services.mjs";
+import { advanceAmount, services } from "../../services.mjs";
 // @ts-ignore
 import { verifyGoogleIdToken } from "../../google-auth.mjs";
 // @ts-ignore
@@ -27,6 +27,8 @@ const USERNAME_RE = /^[a-z0-9][a-z0-9_.-]{2,39}$/;
 const PHONE_RE = /^[+0-9 ()-]{7,25}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const GOOGLE_CLIENT_RE = /^[0-9]+-[a-z0-9-]+\.apps\.googleusercontent\.com$/;
+const UPI_RE = /^[a-zA-Z0-9._-]{2,256}@[a-zA-Z0-9]{2,64}$/;
+const UTR_RE = /^[A-Za-z0-9]{8,35}$/;
 
 class HttpError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -175,6 +177,37 @@ async function currentOffer() {
   return saved ? JSON.parse(saved.value) : null;
 }
 
+async function currentPaymentConfig() {
+  const [saved] = await db.select().from(settings).where(eq(settings.key, "payment_settings"));
+  if (saved) {
+    try {
+      const parsed = JSON.parse(saved.value);
+      const upiId = typeof parsed.upiId === "string" ? parsed.upiId.trim() : "";
+      const payeeName = (typeof parsed.payeeName === "string" && parsed.payeeName.trim()) ? parsed.payeeName.trim().slice(0, 60) : "VINAYAK Hair & Skin Studio";
+      const enabled = Boolean(parsed.enabled) && UPI_RE.test(upiId);
+      return { enabled, upiId: upiId || null, payeeName };
+    } catch {}
+  }
+  const envUpi = (process.env.SALON_UPI_ID || "").trim();
+  const envName = (process.env.SALON_UPI_NAME || "VINAYAK Hair & Skin Studio").trim().slice(0, 60);
+  return { enabled: UPI_RE.test(envUpi), upiId: UPI_RE.test(envUpi) ? envUpi : null, payeeName: envName };
+}
+
+let schemaReadyPromise: Promise<void> | null = null;
+function ensurePaymentColumns() {
+  if (!schemaReadyPromise) {
+    schemaReadyPromise = (async () => {
+      await db.execute(sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS payment_amount integer NOT NULL DEFAULT 0`);
+      await db.execute(sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS payment_utr text NOT NULL DEFAULT ''`);
+      await db.execute(sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS payment_status text NOT NULL DEFAULT 'not_required'`);
+    })().catch((e) => {
+      schemaReadyPromise = null;
+      throw e;
+    });
+  }
+  return schemaReadyPromise;
+}
+
 const galleryStore = () => getStore("gallery");
 const photoUrl = (id: string) => "/media/gallery/" + id;
 
@@ -214,6 +247,9 @@ async function route(req: Request, context: Context): Promise<Response> {
   if (path === "/api/offer" && method === "GET") {
     const offer = await currentOffer();
     return json(200, { offer: offer?.published && offer.expires >= todayIST() ? offer : null });
+  }
+  if (path === "/api/payment-config" && method === "GET") {
+    return json(200, await currentPaymentConfig());
   }
   if (path === "/api/gallery" && method === "GET") {
     const rows = await db.select({ id: gallery.id, title: gallery.title, created: gallery.created }).from(gallery)
@@ -313,9 +349,11 @@ async function route(req: Request, context: Context): Promise<Response> {
   }
 
   if (path === "/api/customer/bookings" && method === "GET") {
+    await ensurePaymentColumns();
     const c = await customerFor(req);
     const rows = await db.select({
       id: bookings.id, name: bookings.name, status: bookings.status, created: bookings.created,
+      payment_amount: bookings.paymentAmount, payment_utr: bookings.paymentUtr, payment_status: bookings.paymentStatus,
       service: slots.service, date: slots.date, start: slots.start, end: slots.end,
     }).from(bookings).innerJoin(slots, eq(slots.id, bookings.slotId))
       .where(eq(bookings.customerId, c.id)).orderBy(desc(slots.date), desc(slots.start));
@@ -324,6 +362,7 @@ async function route(req: Request, context: Context): Promise<Response> {
 
   // ----- bookings -----
   if (path === "/api/bookings" && method === "POST") {
+    await ensurePaymentColumns();
     const customer = await customerFor(req);
     const v = await body(req);
     if (typeof v.name !== "string" || !v.name.trim() || v.name.length > 80 || typeof v.phone !== "string" || !PHONE_RE.test(v.phone)
@@ -336,6 +375,15 @@ async function route(req: Request, context: Context): Promise<Response> {
     if (!configured()) fail(503, "The owner has not opened bookings yet.");
     if (typeof v.slot !== "string" || !v.slot) fail(409, "This appointment is no longer available.");
 
+    const payConfig = await currentPaymentConfig();
+    const utr = typeof v.utr === "string" ? v.utr.trim().toUpperCase() : "";
+    if (payConfig.enabled && !UTR_RE.test(utr)) {
+      fail(400, "Enter a valid UPI Transaction ID / UTR (8–35 letters or digits) after completing the advance payment.");
+    }
+    if (!payConfig.enabled && utr && !UTR_RE.test(utr)) {
+      fail(400, "Enter a valid UPI Transaction ID / UTR (8–35 letters or digits).");
+    }
+
     let booking: Record<string, any>;
     try {
       booking = await db.transaction(async (tx) => {
@@ -343,11 +391,22 @@ async function route(req: Request, context: Context): Promise<Response> {
         if (!s || s.start < "07:30" || s.end > "21:30" || instant(s.date, s.start) <= Date.now()) fail(409, "This appointment is no longer available.");
         const [taken] = await tx.select({ id: bookings.id }).from(bookings).where(and(eq(bookings.slotId, s.id), eq(bookings.status, "confirmed")));
         if (taken) fail(409, "That slot was just booked. Please choose another.");
+        if (utr) {
+          const [dupUtr] = await tx.select({ id: bookings.id }).from(bookings).where(and(eq(bookings.paymentUtr, utr), eq(bookings.status, "confirmed")));
+          if (dupUtr) fail(409, "This UPI Transaction ID has already been used for another booking.");
+        }
+        const serviceObj = services.find((svc: Service) => svc.id === s.service);
+        const paymentAmount = payConfig.enabled ? advanceAmount(serviceObj) : 0;
+        const paymentStatus = payConfig.enabled ? "pending_verification" : "not_required";
         const id = randomUUID();
         await tx.insert(bookings).values({
           id, slotId: s.id, name: v.name.trim(), phone: v.phone.trim(), notes: v.notes, customerId: customer.id, email,
+          paymentAmount, paymentUtr: payConfig.enabled ? utr : "", paymentStatus,
         });
-        return { ...s, id, name: v.name.trim(), phone: v.phone.trim(), notes: v.notes, slot_id: s.id, reference: id };
+        return {
+          ...s, id, name: v.name.trim(), phone: v.phone.trim(), notes: v.notes, slot_id: s.id, reference: id,
+          payment: { amount: paymentAmount, utr: payConfig.enabled ? utr : "", status: paymentStatus },
+        };
       });
     } catch (e) {
       if (pgCode(e) === "23505") fail(409, "That slot was just booked. Please choose another.");
@@ -467,13 +526,38 @@ async function route(req: Request, context: Context): Promise<Response> {
       await db.delete(slots).where(eq(slots.id, v.id));
       return json(200, { ok: true });
     }
+    if (path === "/api/owner/payment" && method === "GET") return json(200, { payment: await currentPaymentConfig() });
+    if (path === "/api/owner/payment" && method === "POST") {
+      const v = await body(req);
+      const upiId = typeof v.upiId === "string" ? v.upiId.trim() : "";
+      const payeeName = (typeof v.payeeName === "string" && v.payeeName.trim()) ? v.payeeName.trim().slice(0, 60) : "VINAYAK Hair & Skin Studio";
+      const enabled = Boolean(v.enabled);
+      if (typeof v.enabled !== "boolean" || (enabled && !UPI_RE.test(upiId)) || (upiId && !UPI_RE.test(upiId))) {
+        fail(400, "Enter a valid UPI ID (e.g. name@okicici or 9876543210@ybl).");
+      }
+      const payment = { upiId: upiId || null, payeeName, enabled: enabled && UPI_RE.test(upiId) };
+      await db.insert(settings).values({ key: "payment_settings", value: JSON.stringify(payment) })
+        .onConflictDoUpdate({ target: settings.key, set: { value: JSON.stringify(payment) } });
+      return json(200, { payment });
+    }
     if (path === "/api/owner/bookings" && method === "GET") {
+      await ensurePaymentColumns();
       const rows = await db.select({
         id: bookings.id, slot_id: bookings.slotId, name: bookings.name, phone: bookings.phone, notes: bookings.notes,
         status: bookings.status, created: bookings.created, customer_id: bookings.customerId, email: bookings.email,
+        payment_amount: bookings.paymentAmount, payment_utr: bookings.paymentUtr, payment_status: bookings.paymentStatus,
         service: slots.service, date: slots.date, start: slots.start, end: slots.end,
       }).from(bookings).innerJoin(slots, eq(slots.id, bookings.slotId)).orderBy(asc(slots.date), asc(slots.start));
       return json(200, rows);
+    }
+    if (path === "/api/owner/payment-status" && method === "POST") {
+      await ensurePaymentColumns();
+      const v = await body(req);
+      if (typeof v.id !== "string" || !["verified", "pending_verification", "rejected"].includes(v.status)) {
+        fail(400, "Choose a booking and valid payment status.");
+      }
+      await db.update(bookings).set({ paymentStatus: v.status }).where(eq(bookings.id, v.id));
+      return json(200, { ok: true, status: v.status });
     }
     if (path === "/api/owner/cancel" && method === "POST") {
       const v = await body(req);

@@ -185,10 +185,26 @@ async function refresh(){
   try{
    [slots,bookings]=await Promise.all([api('/api/owner/slots'),api('/api/owner/bookings')]);
    try { apiCustomers = await api('/api/owner/customers'); } catch {}
+   try {
+    const payRes = await api('/api/owner/payment');
+    const pf = $('#payment-form');
+    if (pf && document.activeElement?.form !== pf && payRes.payment) {
+     pf.elements.enabled.checked = Boolean(payRes.payment.enabled);
+     pf.elements.upiId.value = payRes.payment.upiId || '';
+     pf.elements.payeeName.value = payRes.payment.payeeName || 'VINAYAK Hair & Skin Studio';
+    }
+   } catch {}
   }catch(err){
    if(isOwner){
     slots=JSON.parse(localStorage.getItem('vinayak_owner_slots')||'[]');
     bookings=JSON.parse(localStorage.getItem('vinayak_bookings')||'[]');
+    const pf = $('#payment-form');
+    const localPay = JSON.parse(localStorage.getItem('vinayak_payment_config')||'null');
+    if (pf && document.activeElement?.form !== pf && localPay) {
+     pf.elements.enabled.checked = Boolean(localPay.enabled);
+     pf.elements.upiId.value = localPay.upiId || '';
+     pf.elements.payeeName.value = localPay.payeeName || 'VINAYAK Hair & Skin Studio';
+    }
    }else{
     $('#login').hidden=false;
     $('#dashboard').hidden=true;
@@ -329,6 +345,30 @@ async function refresh(){
 
    info.append(topRow, timeP, contactBox);
 
+   if (b.payment_amount > 0) {
+    const payRow = document.createElement('div');
+    payRow.style.margin = '6px 0';
+    payRow.style.display = 'flex';
+    payRow.style.alignItems = 'center';
+    payRow.style.gap = '8px';
+    payRow.style.flexWrap = 'wrap';
+    const payInfo = element('strong', `💰 Advance: ₹${b.payment_amount} · UTR: ${b.payment_utr || '—'}`);
+    payInfo.style.fontSize = '12px';
+    const pStatus = b.payment_status || 'pending_verification';
+    const pLabel = pStatus === 'verified' ? 'PAID · VERIFIED' : pStatus === 'rejected' ? 'PAYMENT REJECTED' : 'PENDING VERIFICATION';
+    const pBadge = element('span', pLabel, 'badge');
+    pBadge.style.fontSize = '10px';
+    if (pStatus === 'verified') {
+     pBadge.style.background = '#eaf8ef'; pBadge.style.borderColor = '#b4e5c8'; pBadge.style.color = '#1a7540';
+    } else if (pStatus === 'rejected') {
+     pBadge.style.background = '#faece8'; pBadge.style.borderColor = '#edcfc7'; pBadge.style.color = '#a03522';
+    } else {
+     pBadge.style.background = '#fff5db'; pBadge.style.borderColor = '#ebd08a'; pBadge.style.color = '#8a600e';
+    }
+    payRow.append(payInfo, pBadge);
+    info.append(payRow);
+   }
+
    if (b.notes) {
     const noteP = element('p', `📝 Notes: ${b.notes}`);
     noteP.style.background = '#faf5e8';
@@ -358,6 +398,26 @@ async function refresh(){
     st.style.color = '#a03522';
    }
    rightSide.append(st);
+
+   if (isConfirmed && b.payment_amount > 0 && b.payment_status === 'pending_verification') {
+    const verifyBtn = element('button', 'Verify Payment ✓', 'secondary');
+    verifyBtn.style.background = '#eaf8ef';
+    verifyBtn.style.borderColor = '#a7dfc0';
+    verifyBtn.style.color = '#176b3a';
+    verifyBtn.onclick = async () => {
+     try {
+      try { await api('/api/owner/payment-status', 'POST', { id: b.id, status: 'verified' }); }
+      catch (e) {
+       if (e.status && e.status !== 404) throw e;
+       const cur = JSON.parse(localStorage.getItem('vinayak_bookings') || '[]');
+       const bk = cur.find(x => x.id === b.id); if (bk) bk.payment_status = 'verified';
+       localStorage.setItem('vinayak_bookings', JSON.stringify(cur));
+      }
+      await refresh();
+     } catch (e) { $('#dashboard-error').textContent = e.message; }
+    };
+    rightSide.append(verifyBtn);
+   }
 
    if (isConfirmed) {
     const button=element('button','Cancel booking','secondary');
@@ -411,6 +471,36 @@ form.onsubmit=async e=>{
   button.disabled=false;
  }
 };
+
+const payForm = $('#payment-form');
+if (payForm) {
+ payForm.onsubmit = async e => {
+  e.preventDefault();
+  const btn = payForm.querySelector('button');
+  btn.disabled = true;
+  $('#payment-message').textContent = '';
+  try {
+   const payload = {
+    enabled: payForm.elements.enabled.checked,
+    upiId: payForm.elements.upiId.value.trim(),
+    payeeName: payForm.elements.payeeName.value.trim() || 'VINAYAK Hair & Skin Studio'
+   };
+   try {
+    await api('/api/owner/payment', 'POST', payload);
+   } catch (err) {
+    if (err.status && err.status !== 404) throw err;
+    localStorage.setItem('vinayak_payment_config', JSON.stringify(payload));
+   }
+   $('#payment-message').textContent = payload.enabled
+    ? 'Advance UPI payment enabled. Customers will now see your QR code and UPI Pay button when booking.'
+    : 'Advance UPI payment disabled. Bookings will not require advance payment.';
+  } catch (err) {
+   $('#payment-message').textContent = err.message;
+  } finally {
+   btn.disabled = false;
+  }
+ };
+}
 
 $('#refresh').onclick=refresh;
 $('#filter-date').onchange=refresh;
