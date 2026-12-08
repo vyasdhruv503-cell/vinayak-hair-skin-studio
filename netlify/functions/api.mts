@@ -366,6 +366,19 @@ async function route(req: Request, context: Context): Promise<Response> {
     return json(200, rows);
   }
 
+  if (path === "/api/bookings/status" && method === "GET") {
+    await ensurePaymentColumns();
+    const c = await customerFor(req);
+    const id = url.searchParams.get("id") || "";
+    if (!id) fail(400, "Booking ID is required.");
+    const [b] = await db.select({
+      id: bookings.id, status: bookings.status,
+      payment_amount: bookings.paymentAmount, payment_utr: bookings.paymentUtr, payment_status: bookings.paymentStatus,
+    }).from(bookings).where(and(eq(bookings.id, id), eq(bookings.customerId, c.id)));
+    if (!b) fail(404, "Booking not found.");
+    return json(200, b);
+  }
+
   // ----- bookings -----
   if (path === "/api/bookings" && method === "POST") {
     await ensurePaymentColumns();

@@ -128,14 +128,85 @@ form.onsubmit=async e=>{
     localStorage.setItem('vinayak_all_customers',JSON.stringify(all));
    }catch{}
   }
-  const isPending=b.status==='pending_payment';
-  if($('#result-title'))$('#result-title').textContent=isPending?'Booking pending payment verification':'Appointment confirmed';
-  const headerLine=isPending?'BOOKING PENDING PAYMENT VERIFICATION\n(Not confirmed yet — awaits owner verification of advance payment)':'APPOINTMENT CONFIRMED';
-  const payLine=b.payment?.amount?`\nAdvance Paid: ₹${b.payment.amount} (UTR: ${b.payment.utr} · ${isPending?'Pending owner verification':'Verified'})`:'';
-  selected=b.reference;receipt=`VINAYAK HAIR & SKIN STUDIO\n${headerLine}\n\nReference: ${selected}\nService: ${(services.find(s=>s.id===b.service)||{}).name||b.service}\nDate: ${b.date}\nTime: ${time(b.start)} – ${time(b.end)} (IST)\nWith: Salon owner\nName: ${b.name}\nPhone: ${b.phone}${payLine}\n\nSalon location: ${salonMapsUrl}\nVadodara, Gujarat`;$('#summary').textContent=receipt;$('#booking-location').href=salonMapsUrl;const n=b.notification||{},messages=[];if(isPending){messages.push('Your slot is temporarily held. Your booking will be confirmed once the salon owner verifies your UPI advance payment.');}else{for(const [channel,label] of [['whatsapp','WhatsApp'],['email','Email']]){if(n[channel]==='submitted')messages.push(`${label} confirmation requested.`);else if(n[channel]==='failed')messages.push(`${label} could not be sent. Use the location link above.`);else if(n[channel]==='not_configured')messages.push(`${label} delivery is not set up yet. Use the location link above.`);}}$('#notification-status').textContent=messages.join(' ');form.hidden=true;result.hidden=false;$('#booking-location').focus();
+  renderReceiptResult(b);
+  $('#booking-location').href=salonMapsUrl;form.hidden=true;result.hidden=false;$('#booking-location').focus();
+  startPaymentPoll(b);
  }catch(e){$('#error').textContent=e.message;$('#confirm').disabled=!form.elements.slot.value}
 };
-$('#edit').onclick=()=>{form.reset();if(signedInCustomer){form.elements.name.value=signedInCustomer.name;form.elements.phone.value=signedInCustomer.phone;form.elements.email.value=signedInCustomer.email||'';}form.elements.date.value=dateIST();result.hidden=true;form.hidden=false;loadSlots();form.elements.service.focus()};
+let pollTimer=null;
+function stopPaymentPoll(){if(pollTimer){clearInterval(pollTimer);pollTimer=null;}}
+function renderReceiptResult(b){
+ const banner=$('#live-payment-banner');
+ const isPending=b.status==='pending_payment';
+ const isCancelled=b.status==='cancelled';
+ const payAmt=b.payment?.amount??b.payment_amount??0;
+ const payUtr=b.payment?.utr??b.payment_utr??'';
+ if($('#result-title'))$('#result-title').textContent=isCancelled?'Payment not verified — Booking cancelled':isPending?'Waiting for payment confirmation…':payAmt>0?'Payment Successful ✓ — Slot Booked!':'Appointment confirmed';
+ if(banner){
+  if(payAmt>0||isPending||isCancelled){
+   banner.hidden=false;
+   if(isCancelled){
+    banner.style.background='#faece8';banner.style.border='1px solid #edcfc7';banner.style.color='#a03522';
+    banner.textContent=`❌ Payment could not be verified (UTR: ${payUtr}). Please contact the salon or book again.`;
+   }else if(isPending){
+    banner.style.background='#fff5db';banner.style.border='1px solid #ebd08a';banner.style.color='#7a5308';
+    banner.textContent=`⏳ Checking payment status automatically… Once the owner verifies ₹${payAmt} (UTR: ${payUtr}), this screen will automatically confirm your slot.`;
+   }else{
+    banner.style.background='#eaf8ef';banner.style.border='1px solid #a7dfc0';banner.style.color='#176b3a';
+    banner.textContent=`✅ Successful Payment! ₹${payAmt} advance verified (UTR: ${payUtr}). Your appointment slot is booked & confirmed.`;
+   }
+  }else{
+   banner.hidden=true;
+  }
+ }
+ const headerLine=isCancelled?'BOOKING CANCELLED (PAYMENT NOT VERIFIED)':isPending?'BOOKING PENDING PAYMENT VERIFICATION\n(Not confirmed yet — awaits owner verification of advance payment)':payAmt>0?'PAYMENT SUCCESSFUL — APPOINTMENT CONFIRMED':'APPOINTMENT CONFIRMED';
+ const payLine=payAmt>0?`\nAdvance Paid: ₹${payAmt} (UTR: ${payUtr} · ${isCancelled?'Rejected':isPending?'Pending owner verification':'Payment Successful / Verified'})`:'';
+ selected=b.reference||b.id;
+ receipt=`VINAYAK HAIR & SKIN STUDIO\n${headerLine}\n\nReference: ${selected}\nService: ${(services.find(s=>s.id===b.service)||{}).name||b.service}\nDate: ${b.date}\nTime: ${time(b.start)} – ${time(b.end)} (IST)\nWith: Salon owner\nName: ${b.name}\nPhone: ${b.phone}${payLine}\n\nSalon location: ${salonMapsUrl}\nVadodara, Gujarat`;
+ $('#summary').textContent=receipt;
+ const n=b.notification||{},messages=[];
+ if(isCancelled){
+  messages.push('Slot has been reopened. Contact the salon owner if your payment was deducted.');
+ }else if(isPending){
+  messages.push('Keep this screen open — it updates automatically when confirmed (or check My profile anytime).');
+ }else if(payAmt>0){
+  messages.push('Your slot is officially booked & confirmed. Save your receipt below.');
+ }else{
+  for(const [channel,label] of [['whatsapp','WhatsApp'],['email','Email']]){if(n[channel]==='submitted')messages.push(`${label} confirmation requested.`);else if(n[channel]==='failed')messages.push(`${label} could not be sent. Use the location link above.`);else if(n[channel]==='not_configured')messages.push(`${label} delivery is not set up yet. Use the location link above.`);}
+ }
+ $('#notification-status').textContent=messages.join(' ');
+}
+function startPaymentPoll(b){
+ stopPaymentPoll();
+ if(b.status!=='pending_payment')return;
+ pollTimer=setInterval(async()=>{
+  if(!dialog.open||result.hidden){stopPaymentPoll();return;}
+  try{
+   const sr=await fetch('/api/bookings/status?'+new URLSearchParams({id:b.id}));
+   if(sr.ok){
+    const s=await sr.json();
+    if(s.status!==b.status||s.payment_status!==(b.payment?.status||b.payment_status)){
+     b.status=s.status;
+     b.payment_status=s.payment_status;
+     if(b.payment)b.payment.status=s.payment_status;
+     renderReceiptResult(b);
+     if(s.status!=='pending_payment')stopPaymentPoll();
+    }
+   }else if(sr.status===404){
+    const list=JSON.parse(localStorage.getItem('vinayak_bookings')||'[]');
+    const localB=list.find(x=>x.id===b.id);
+    if(localB&&localB.status!==b.status){
+     b.status=localB.status;b.payment_status=localB.payment_status;
+     if(b.payment)b.payment.status=localB.payment_status;
+     renderReceiptResult(b);
+     if(localB.status!=='pending_payment')stopPaymentPoll();
+    }
+   }
+  }catch{}
+ },3000);
+}
+dialog.addEventListener('close',stopPaymentPoll);
+$('#edit').onclick=()=>{stopPaymentPoll();form.reset();if(signedInCustomer){form.elements.name.value=signedInCustomer.name;form.elements.phone.value=signedInCustomer.phone;form.elements.email.value=signedInCustomer.email||'';}form.elements.date.value=dateIST();result.hidden=true;form.hidden=false;loadSlots();form.elements.service.focus()};
 $('#download').onclick=()=>{const u=URL.createObjectURL(new Blob([receipt],{type:'text/plain;charset=utf-8'})),a=document.createElement('a');a.href=u;a.download='VINAYAK-booking-'+selected+'.txt';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)};
 
 const planner=$('#appointment-planner');

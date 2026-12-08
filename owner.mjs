@@ -331,7 +331,10 @@ async function refresh(){
     const clean = b.phone.replace(/[^0-9]/g, '');
     const waNum = clean.length === 10 ? '91' + clean : clean;
     const waLink = document.createElement('a');
-    waLink.href = `https://wa.me/${waNum}?text=${encodeURIComponent(`Hello ${b.name}, this is VINAYAK Hair & Skin Studio regarding your appointment for ${serviceName(b.service)} on ${b.date} at ${formatTime(b.start||'10:00')}.`)}`;
+    const waText = (b.status === 'confirmed' && b.payment_amount > 0)
+     ? `Hello ${b.name}, your ₹${b.payment_amount} advance payment (UTR: ${b.payment_utr}) is verified and your appointment for ${serviceName(b.service)} on ${b.date} at ${formatTime(b.start||'10:00')} is CONFIRMED at VINAYAK Hair & Skin Studio!`
+     : `Hello ${b.name}, this is VINAYAK Hair & Skin Studio regarding your appointment for ${serviceName(b.service)} on ${b.date} at ${formatTime(b.start||'10:00')}.`;
+    waLink.href = `https://wa.me/${waNum}?text=${encodeURIComponent(waText)}`;
     waLink.target = '_blank';
     waLink.rel = 'noopener noreferrer';
     waLink.textContent = '💬 WhatsApp';
@@ -558,4 +561,4 @@ if(sessionStorage.getItem('vinayak_owner_session')==='true'){
 }else{
  await state();
 }
-setInterval(()=>{if(sessionStorage.getItem('vinayak_owner_session')==='true')refresh()},30000);
+setInterval(()=>{if(sessionStorage.getItem('vinayak_owner_session')==='true')refresh()},8000);

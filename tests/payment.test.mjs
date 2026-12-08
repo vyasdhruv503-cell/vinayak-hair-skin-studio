@@ -128,10 +128,22 @@ test('UPI advance payment configuration, UTR validation, duplicate prevention an
     assert.equal((await rejRes.json()).bookingStatus, 'cancelled');
     assert.equal((await (await api('/api/slots?service=haircut&date=2030-05-01')).json()).length, 1);
 
-    // Owner verifies b2 payment -> booking becomes confirmed!
+    // Customer live status endpoint reflects pending_payment before verification
+    const statusBefore = await api('/api/bookings/status?id=' + b2.id, 'GET', undefined, custCookie);
+    assert.equal(statusBefore.status, 200);
+    assert.equal((await statusBefore.json()).status, 'pending_payment');
+
+    // Another customer cannot read this booking status
+    const otherCookie = token(await api('/api/customer/register', 'POST', {username: 'other-user', name: 'Other', phone: '9876543211', password: custPass}));
+    assert.equal((await api('/api/bookings/status?id=' + b2.id, 'GET', undefined, otherCookie)).status, 404);
+
+    // Owner verifies b2 payment -> booking becomes confirmed and status endpoint updates!
     const verRes = await api('/api/owner/payment-status', 'POST', {id: b2.id, status: 'verified'}, ownerCookie);
     assert.equal(verRes.status, 200);
     assert.equal((await verRes.json()).bookingStatus, 'confirmed');
+    const statusAfter = await (await api('/api/bookings/status?id=' + b2.id, 'GET', undefined, custCookie)).json();
+    assert.equal(statusAfter.status, 'confirmed');
+    assert.equal(statusAfter.payment_status, 'verified');
     const ownerBookings = await (await api('/api/owner/bookings', 'GET', undefined, ownerCookie)).json();
     const verifiedBooking = ownerBookings.find(x => x.id === b2.id);
     assert.equal(verifiedBooking.status, 'confirmed');
