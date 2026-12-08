@@ -254,7 +254,7 @@ async function refresh(){
    const item=element('div','','item'),info=element('div','');
    info.append(element('strong',serviceName(s.service)),element('small',`${s.date} · ${formatTime(s.start)}–${formatTime(s.end)}`));
    item.append(info);
-   if(s.booking_id)item.append(element('span','RESERVED','badge'));
+   if(s.booking_id)item.append(element('span',s.booking_status==='pending_payment'?'PAYMENT PENDING':'RESERVED','badge'));
    else{
     const button=element('button','Remove slot','secondary');
     button.onclick=async()=>{
@@ -391,16 +391,22 @@ async function refresh(){
    rightSide.style.gap = '8px';
 
    const isConfirmed = b.status === 'confirmed';
-   const st = element('span', (b.status || 'confirmed').toUpperCase(), 'badge');
-   if (!isConfirmed) {
+   const isPendingPay = b.status === 'pending_payment';
+   const statusLabel = isPendingPay ? 'UNCONFIRMED · PAYMENT PENDING' : (b.status || 'confirmed').toUpperCase();
+   const st = element('span', statusLabel, 'badge');
+   if (isPendingPay) {
+    st.style.background = '#fff5db';
+    st.style.borderColor = '#ebd08a';
+    st.style.color = '#8a600e';
+   } else if (!isConfirmed) {
     st.style.background = '#faece8';
     st.style.borderColor = '#edcfc7';
     st.style.color = '#a03522';
    }
    rightSide.append(st);
 
-   if (isConfirmed && b.payment_amount > 0 && b.payment_status === 'pending_verification') {
-    const verifyBtn = element('button', 'Verify Payment ✓', 'secondary');
+   if ((isPendingPay || isConfirmed) && b.payment_amount > 0 && b.payment_status === 'pending_verification') {
+    const verifyBtn = element('button', 'Verify Payment & Confirm ✓', 'secondary');
     verifyBtn.style.background = '#eaf8ef';
     verifyBtn.style.borderColor = '#a7dfc0';
     verifyBtn.style.color = '#176b3a';
@@ -410,13 +416,36 @@ async function refresh(){
       catch (e) {
        if (e.status && e.status !== 404) throw e;
        const cur = JSON.parse(localStorage.getItem('vinayak_bookings') || '[]');
-       const bk = cur.find(x => x.id === b.id); if (bk) bk.payment_status = 'verified';
+       const bk = cur.find(x => x.id === b.id);
+       if (bk) { bk.payment_status = 'verified'; bk.status = 'confirmed'; }
        localStorage.setItem('vinayak_bookings', JSON.stringify(cur));
       }
       await refresh();
      } catch (e) { $('#dashboard-error').textContent = e.message; }
     };
     rightSide.append(verifyBtn);
+   }
+
+   if (isPendingPay) {
+    const rejectBtn = element('button', 'Reject Payment & Reopen Slot ✕', 'secondary');
+    rejectBtn.style.background = '#faece8';
+    rejectBtn.style.borderColor = '#edcfc7';
+    rejectBtn.style.color = '#a03522';
+    rejectBtn.onclick = async () => {
+     if (!confirm(`Reject payment for ${b.name} and reopen this slot?`)) return;
+     try {
+      try { await api('/api/owner/payment-status', 'POST', { id: b.id, status: 'rejected' }); }
+      catch (e) {
+       if (e.status && e.status !== 404) throw e;
+       const cur = JSON.parse(localStorage.getItem('vinayak_bookings') || '[]');
+       const bk = cur.find(x => x.id === b.id);
+       if (bk) { bk.payment_status = 'rejected'; bk.status = 'cancelled'; }
+       localStorage.setItem('vinayak_bookings', JSON.stringify(cur));
+      }
+      await refresh();
+     } catch (e) { $('#dashboard-error').textContent = e.message; }
+    };
+    rightSide.append(rejectBtn);
    }
 
    if (isConfirmed) {

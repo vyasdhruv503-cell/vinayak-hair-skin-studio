@@ -102,30 +102,45 @@ test('UPI advance payment configuration, UTR validation, duplicate prevention an
     // Missing UTR rejected when UPI is enabled
     assert.equal((await api('/api/bookings', 'POST', {slot: slot1.id, name: 'Pay User', phone: '9876543210', notes: ''}, custCookie)).status, 400);
 
-    // Valid UTR accepted for ₹100 haircut
+    // Valid UTR accepted for ₹100 haircut, but booking remains pending_payment until owner verifies
     const b1Res = await api('/api/bookings', 'POST', {slot: slot1.id, name: 'Pay User', phone: '9876543210', notes: '', utr: '432198765432'}, custCookie);
     assert.equal(b1Res.status, 201);
     const b1 = await b1Res.json();
+    assert.equal(b1.status, 'pending_payment');
     assert.deepEqual(b1.payment, {amount: 100, utr: '432198765432', status: 'pending_verification'});
+
+    // Held pending_payment slot is no longer available to another booking
+    assert.equal((await (await api('/api/slots?service=haircut&date=2030-05-01')).json()).length, 0);
 
     // Duplicate UTR rejected
     assert.equal((await api('/api/bookings', 'POST', {slot: slot2.id, name: 'Pay User', phone: '9876543210', notes: '', utr: '432198765432'}, custCookie)).status, 409);
 
-    // Expensive service charges ₹200 advance
+    // Expensive service charges ₹200 advance and stays pending_payment
     const b2Res = await api('/api/bookings', 'POST', {slot: slot2.id, name: 'Pay User', phone: '9876543210', notes: '', utr: '998877665544'}, custCookie);
     assert.equal(b2Res.status, 201);
     const b2 = await b2Res.json();
+    assert.equal(b2.status, 'pending_payment');
     assert.deepEqual(b2.payment, {amount: 200, utr: '998877665544', status: 'pending_verification'});
 
-    // Owner verifies payment
-    assert.equal((await api('/api/owner/payment-status', 'POST', {id: b2.id, status: 'verified'}, ownerCookie)).status, 200);
+    // Owner rejects b1 payment -> booking becomes cancelled and slot1 reopens!
+    const rejRes = await api('/api/owner/payment-status', 'POST', {id: b1.id, status: 'rejected'}, ownerCookie);
+    assert.equal(rejRes.status, 200);
+    assert.equal((await rejRes.json()).bookingStatus, 'cancelled');
+    assert.equal((await (await api('/api/slots?service=haircut&date=2030-05-01')).json()).length, 1);
+
+    // Owner verifies b2 payment -> booking becomes confirmed!
+    const verRes = await api('/api/owner/payment-status', 'POST', {id: b2.id, status: 'verified'}, ownerCookie);
+    assert.equal(verRes.status, 200);
+    assert.equal((await verRes.json()).bookingStatus, 'confirmed');
     const ownerBookings = await (await api('/api/owner/bookings', 'GET', undefined, ownerCookie)).json();
     const verifiedBooking = ownerBookings.find(x => x.id === b2.id);
+    assert.equal(verifiedBooking.status, 'confirmed');
     assert.equal(verifiedBooking.payment_amount, 200);
     assert.equal(verifiedBooking.payment_utr, '998877665544');
     assert.equal(verifiedBooking.payment_status, 'verified');
 
     const custBookings = await (await api('/api/customer/bookings', 'GET', undefined, custCookie)).json();
+    assert.equal(custBookings.find(x => x.id === b2.id).status, 'confirmed');
     assert.equal(custBookings.find(x => x.id === b2.id).payment_status, 'verified');
   } finally {
     if (child && child.exitCode === null) await new Promise(r => { child.once('exit', r); child.kill('SIGTERM'); });

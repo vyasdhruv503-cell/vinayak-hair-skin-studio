@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY,value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS slots (id TEXT PRIMARY KEY, service TEXT NOT NULL, date TEXT NOT NULL,start TEXT NOT NULL,end TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS bookings (id TEXT PRIMARY KEY,slot_id TEXT NOT NULL REFERENCES slots(id),name TEXT NOT NULL,phone TEXT NOT NULL,notes TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'confirmed',created TEXT NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS one_booking_per_slot ON bookings(slot_id) WHERE status='confirmed';`);
+db.exec(`DROP INDEX IF EXISTS one_booking_per_slot; CREATE UNIQUE INDEX IF NOT EXISTS one_booking_per_slot ON bookings(slot_id) WHERE status IN ('confirmed','pending_payment');`);
 db.exec(`CREATE TABLE IF NOT EXISTS customers (id TEXT PRIMARY KEY,username TEXT NOT NULL UNIQUE,name TEXT NOT NULL,phone TEXT NOT NULL,password TEXT NOT NULL,created TEXT NOT NULL);`);
 if(!db.prepare('PRAGMA table_info(bookings)').all().some(c=>c.name==='customer_id'))db.exec('ALTER TABLE bookings ADD COLUMN customer_id TEXT REFERENCES customers(id)');
 if(!db.prepare('PRAGMA table_info(customers)').all().some(c=>c.name==='email'))db.exec("ALTER TABLE customers ADD COLUMN email TEXT NOT NULL DEFAULT ''");
@@ -178,7 +179,7 @@ const server=http.createServer(async(req,res)=>{try{
     try{run('INSERT INTO gallery(id,title,filename,mime,created) VALUES(?,?,?,?,?)',id,title,filename,type,new Date().toISOString());}catch(e){fs.unlinkSync(target);throw e;}return json(res,201,{id,title,url:'/media/gallery/'+id});
    }
    if(u.pathname==='/api/owner/gallery'&&req.method==='PATCH'){const v=await body(req);if(typeof v.id!=='string'||typeof v.published!=='boolean')fail(400,'Choose a photo and visibility.');if(!row('SELECT id FROM gallery WHERE id=?',v.id))fail(404,'Photo not found.');run('UPDATE gallery SET published=? WHERE id=?',v.published?1:0,v.id);return json(res,200,{ok:true});}
-   if(u.pathname==='/api/owner/slots'&&req.method==='GET')return json(res,200,query(`SELECT s.*,b.id AS booking_id FROM slots s LEFT JOIN bookings b ON b.slot_id=s.id AND b.status='confirmed' ORDER BY s.date,s.start`));
+   if(u.pathname==='/api/owner/slots'&&req.method==='GET')return json(res,200,query(`SELECT s.*,b.id AS booking_id,b.status AS booking_status FROM slots s LEFT JOIN bookings b ON b.slot_id=s.id AND b.status IN ('confirmed','pending_payment') ORDER BY s.date,s.start`));
    if(u.pathname==='/api/owner/slots'&&req.method==='POST'){
     const s=await body(req);validateSlot(s);db.exec('BEGIN IMMEDIATE');try{
      if(row('SELECT id FROM slots WHERE date=? AND start<? AND end>?',s.date,s.end,s.start))fail(409,'This slot overlaps another appointment slot.');
@@ -195,11 +196,11 @@ const server=http.createServer(async(req,res)=>{try{
     return json(res,200,{payment});
    }
    if(u.pathname==='/api/owner/bookings'&&req.method==='GET')return json(res,200,query(`SELECT b.*,s.service,s.date,s.start,s.end FROM bookings b JOIN slots s ON s.id=b.slot_id ORDER BY s.date,s.start`));
-   if(u.pathname==='/api/owner/payment-status'&&req.method==='POST'){const v=await body(req);if(typeof v.id!=='string'||!['verified','pending_verification','rejected'].includes(v.status))fail(400,'Choose a booking and valid payment status.');run('UPDATE bookings SET payment_status=? WHERE id=?',v.status,v.id);return json(res,200,{ok:true,status:v.status});}
+   if(u.pathname==='/api/owner/payment-status'&&req.method==='POST'){const v=await body(req);if(typeof v.id!=='string'||!['verified','pending_verification','rejected'].includes(v.status))fail(400,'Choose a booking and valid payment status.');const nextBookingStatus=v.status==='verified'?'confirmed':v.status==='rejected'?'cancelled':'pending_payment';const existing=row('SELECT b.id,b.status,b.name,b.phone,b.email,s.service,s.date,s.start,s.end FROM bookings b JOIN slots s ON s.id=b.slot_id WHERE b.id=?',v.id);if(!existing)fail(404,'Booking not found.');run('UPDATE bookings SET payment_status=?,status=? WHERE id=?',v.status,nextBookingStatus,v.id);if(v.status==='verified'&&existing.status!=='confirmed'&&existing.email){await sendBookingNotifications({...existing,reference:existing.id,service:services.find(s=>s.id===existing.service)?.name||existing.service},{email:existing.email,whatsappOptIn:false});}return json(res,200,{ok:true,status:v.status,bookingStatus:nextBookingStatus});}
    if(u.pathname==='/api/owner/cancel'&&req.method==='POST'){const v=await body(req);run("UPDATE bookings SET status='cancelled' WHERE id=?",v.id);return json(res,200,{ok:true});}
   }
   if(u.pathname==='/api/slots'&&req.method==='GET'){
-   const list=query(`SELECT s.id,s.date,s.start,s.end,s.service FROM slots s WHERE s.service=? AND s.date=? AND NOT EXISTS(SELECT 1 FROM bookings b WHERE b.slot_id=s.id AND b.status='confirmed') ORDER BY s.start`,u.searchParams.get('service'),u.searchParams.get('date')).filter(s=>s.start>='07:30'&&s.end<='21:30'&&instant(s.date,s.start)>Date.now());return json(res,200,list);
+   const list=query(`SELECT s.id,s.date,s.start,s.end,s.service FROM slots s WHERE s.service=? AND s.date=? AND NOT EXISTS(SELECT 1 FROM bookings b WHERE b.slot_id=s.id AND b.status IN ('confirmed','pending_payment')) ORDER BY s.start`,u.searchParams.get('service'),u.searchParams.get('date')).filter(s=>s.start>='07:30'&&s.end<='21:30'&&instant(s.date,s.start)>Date.now());return json(res,200,list);
   }
   if(u.pathname==='/api/bookings'&&req.method==='POST'){
    const customer=customerFor(req,true);
@@ -213,14 +214,15 @@ const server=http.createServer(async(req,res)=>{try{
    if(!payConfig.enabled&&utr&&!UTR_RE.test(utr))fail(400,'Enter a valid UPI Transaction ID / UTR (8–35 letters or digits).');
    let booking;db.exec('BEGIN IMMEDIATE');try{
     const s=row('SELECT * FROM slots WHERE id=?',v.slot);if(!s||s.start<'07:30'||s.end>'21:30'||instant(s.date,s.start)<=Date.now())fail(409,'This appointment is no longer available.');
-    if(row("SELECT id FROM bookings WHERE slot_id=? AND status='confirmed'",s.id))fail(409,'That slot was just booked. Please choose another.');
-    if(utr&&row("SELECT id FROM bookings WHERE payment_utr=? AND status='confirmed'",utr))fail(409,'This UPI Transaction ID has already been used for another booking.');
+    if(row("SELECT id FROM bookings WHERE slot_id=? AND status IN ('confirmed','pending_payment')",s.id))fail(409,'That slot was just booked. Please choose another.');
+    if(utr&&row("SELECT id FROM bookings WHERE payment_utr=? AND status IN ('confirmed','pending_payment')",utr))fail(409,'This UPI Transaction ID has already been used for another booking.');
     const serviceObj=services.find(svc=>svc.id===s.service);
     const paymentAmount=payConfig.enabled?advanceAmount(serviceObj):0;
     const paymentStatus=payConfig.enabled?'pending_verification':'not_required';
-    const id=randomUUID();run('INSERT INTO bookings(id,slot_id,name,phone,notes,created,customer_id,email,payment_amount,payment_utr,payment_status) VALUES(?,?,?,?,?,?,?,?,?,?,?)',id,s.id,v.name.trim(),v.phone.trim(),v.notes,new Date().toISOString(),customer.id,email,paymentAmount,payConfig.enabled?utr:'',paymentStatus);db.exec('COMMIT');booking={...s,id,name:v.name.trim(),phone:v.phone.trim(),notes:v.notes,slot_id:s.id,reference:id,payment:{amount:paymentAmount,utr:payConfig.enabled?utr:'',status:paymentStatus}};
+    const bookingStatus=payConfig.enabled?'pending_payment':'confirmed';
+    const id=randomUUID();run('INSERT INTO bookings(id,slot_id,name,phone,notes,created,customer_id,email,status,payment_amount,payment_utr,payment_status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',id,s.id,v.name.trim(),v.phone.trim(),v.notes,new Date().toISOString(),customer.id,email,bookingStatus,paymentAmount,payConfig.enabled?utr:'',paymentStatus);db.exec('COMMIT');booking={...s,id,name:v.name.trim(),phone:v.phone.trim(),notes:v.notes,slot_id:s.id,reference:id,status:bookingStatus,payment:{amount:paymentAmount,utr:payConfig.enabled?utr:'',status:paymentStatus}};
    }catch(e){db.exec('ROLLBACK');throw e;}
-   const notification=await sendBookingNotifications({...booking,service:services.find(s=>s.id===booking.service).name},{email,whatsappOptIn:v.whatsappOptIn===true});
+   const notification=booking.status==='confirmed'?await sendBookingNotifications({...booking,service:services.find(s=>s.id===booking.service).name},{email,whatsappOptIn:v.whatsappOptIn===true}):{whatsapp:'pending_payment',email:'pending_payment'};
    return json(res,201,{...booking,locationUrl:salonMapsUrl,notification});
   }
   fail(404,'Not found.');

@@ -1,6 +1,6 @@
 import type { Config, Context } from "@netlify/functions";
 import { getStore } from "@netlify/blobs";
-import { and, asc, desc, eq, gt, lt, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lt, ne, sql } from "drizzle-orm";
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { db } from "../../db/index.js";
 import { bookings, customers, gallery, googleAccounts, loginAttempts, sessions, settings, slots } from "../../db/schema.js";
@@ -200,6 +200,8 @@ function ensurePaymentColumns() {
       await db.execute(sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS payment_amount integer NOT NULL DEFAULT 0`);
       await db.execute(sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS payment_utr text NOT NULL DEFAULT ''`);
       await db.execute(sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS payment_status text NOT NULL DEFAULT 'not_required'`);
+      await db.execute(sql`DROP INDEX IF EXISTS one_booking_per_slot`);
+      await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS one_booking_per_slot ON bookings (slot_id) WHERE status IN ('confirmed', 'pending_payment')`);
     })().catch((e) => {
       schemaReadyPromise = null;
       throw e;
@@ -260,7 +262,7 @@ async function route(req: Request, context: Context): Promise<Response> {
     const service = url.searchParams.get("service") || "", date = url.searchParams.get("date") || "";
     const rows = await db.select({ id: slots.id, date: slots.date, start: slots.start, end: slots.end, service: slots.service }).from(slots)
       .where(and(eq(slots.service, service), eq(slots.date, date),
-        sql`NOT EXISTS (SELECT 1 FROM ${bookings} WHERE ${bookings.slotId} = ${slots.id} AND ${bookings.status} = 'confirmed')`))
+        sql`NOT EXISTS (SELECT 1 FROM ${bookings} WHERE ${bookings.slotId} = ${slots.id} AND ${bookings.status} IN ('confirmed', 'pending_payment'))`))
       .orderBy(asc(slots.start));
     return json(200, rows.filter((s) => s.start >= "07:30" && s.end <= "21:30" && instant(s.date, s.start) > Date.now()));
   }
@@ -389,22 +391,24 @@ async function route(req: Request, context: Context): Promise<Response> {
       booking = await db.transaction(async (tx) => {
         const [s] = await tx.select().from(slots).where(eq(slots.id, v.slot)).for("update");
         if (!s || s.start < "07:30" || s.end > "21:30" || instant(s.date, s.start) <= Date.now()) fail(409, "This appointment is no longer available.");
-        const [taken] = await tx.select({ id: bookings.id }).from(bookings).where(and(eq(bookings.slotId, s.id), eq(bookings.status, "confirmed")));
+        const [taken] = await tx.select({ id: bookings.id }).from(bookings).where(and(eq(bookings.slotId, s.id), inArray(bookings.status, ["confirmed", "pending_payment"])));
         if (taken) fail(409, "That slot was just booked. Please choose another.");
         if (utr) {
-          const [dupUtr] = await tx.select({ id: bookings.id }).from(bookings).where(and(eq(bookings.paymentUtr, utr), eq(bookings.status, "confirmed")));
+          const [dupUtr] = await tx.select({ id: bookings.id }).from(bookings).where(and(eq(bookings.paymentUtr, utr), inArray(bookings.status, ["confirmed", "pending_payment"])));
           if (dupUtr) fail(409, "This UPI Transaction ID has already been used for another booking.");
         }
         const serviceObj = services.find((svc: Service) => svc.id === s.service);
         const paymentAmount = payConfig.enabled ? advanceAmount(serviceObj) : 0;
         const paymentStatus = payConfig.enabled ? "pending_verification" : "not_required";
+        const bookingStatus = payConfig.enabled ? "pending_payment" : "confirmed";
         const id = randomUUID();
         await tx.insert(bookings).values({
           id, slotId: s.id, name: v.name.trim(), phone: v.phone.trim(), notes: v.notes, customerId: customer.id, email,
-          paymentAmount, paymentUtr: payConfig.enabled ? utr : "", paymentStatus,
+          status: bookingStatus, paymentAmount, paymentUtr: payConfig.enabled ? utr : "", paymentStatus,
         });
         return {
           ...s, id, name: v.name.trim(), phone: v.phone.trim(), notes: v.notes, slot_id: s.id, reference: id,
+          status: bookingStatus,
           payment: { amount: paymentAmount, utr: payConfig.enabled ? utr : "", status: paymentStatus },
         };
       });
@@ -413,7 +417,9 @@ async function route(req: Request, context: Context): Promise<Response> {
       throw e;
     }
     const serviceName = services.find((s: Service) => s.id === booking.service)?.name || booking.service;
-    const notification = await sendBookingNotifications({ ...booking, service: serviceName }, { email, whatsappOptIn: v.whatsappOptIn === true });
+    const notification = booking.status === "confirmed"
+      ? await sendBookingNotifications({ ...booking, service: serviceName }, { email, whatsappOptIn: v.whatsappOptIn === true })
+      : { whatsapp: "pending_payment", email: "pending_payment" };
     return json(201, { ...booking, locationUrl: salonMapsUrl, notification });
   }
 
@@ -498,8 +504,9 @@ async function route(req: Request, context: Context): Promise<Response> {
 
     if (path === "/api/owner/slots" && method === "GET") {
       const rows = await db.select({
-        id: slots.id, service: slots.service, date: slots.date, start: slots.start, end: slots.end, booking_id: bookings.id,
-      }).from(slots).leftJoin(bookings, and(eq(bookings.slotId, slots.id), eq(bookings.status, "confirmed")))
+        id: slots.id, service: slots.service, date: slots.date, start: slots.start, end: slots.end,
+        booking_id: bookings.id, booking_status: bookings.status,
+      }).from(slots).leftJoin(bookings, and(eq(bookings.slotId, slots.id), inArray(bookings.status, ["confirmed", "pending_payment"])))
         .orderBy(asc(slots.date), asc(slots.start));
       return json(200, rows);
     }
@@ -556,8 +563,18 @@ async function route(req: Request, context: Context): Promise<Response> {
       if (typeof v.id !== "string" || !["verified", "pending_verification", "rejected"].includes(v.status)) {
         fail(400, "Choose a booking and valid payment status.");
       }
-      await db.update(bookings).set({ paymentStatus: v.status }).where(eq(bookings.id, v.id));
-      return json(200, { ok: true, status: v.status });
+      const nextBookingStatus = v.status === "verified" ? "confirmed" : v.status === "rejected" ? "cancelled" : "pending_payment";
+      const [existing] = await db.select({
+        id: bookings.id, status: bookings.status, name: bookings.name, phone: bookings.phone, email: bookings.email,
+        service: slots.service, date: slots.date, start: slots.start, end: slots.end,
+      }).from(bookings).innerJoin(slots, eq(slots.id, bookings.slotId)).where(eq(bookings.id, v.id));
+      if (!existing) fail(404, "Booking not found.");
+      await db.update(bookings).set({ paymentStatus: v.status, status: nextBookingStatus }).where(eq(bookings.id, v.id));
+      if (v.status === "verified" && existing.status !== "confirmed" && existing.email) {
+        const serviceName = services.find((s: Service) => s.id === existing.service)?.name || existing.service;
+        await sendBookingNotifications({ ...existing, reference: existing.id, service: serviceName }, { email: existing.email, whatsappOptIn: false });
+      }
+      return json(200, { ok: true, status: v.status, bookingStatus: nextBookingStatus });
     }
     if (path === "/api/owner/cancel" && method === "POST") {
       const v = await body(req);
