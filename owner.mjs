@@ -332,7 +332,7 @@ async function refresh(){
     const waNum = clean.length === 10 ? '91' + clean : clean;
     const waLink = document.createElement('a');
     const waText = (b.status === 'confirmed' && b.payment_amount > 0)
-     ? `Hello ${b.name}, your ₹${b.payment_amount} advance payment (UTR: ${b.payment_utr}) is verified and your appointment for ${serviceName(b.service)} on ${b.date} at ${formatTime(b.start||'10:00')} is CONFIRMED at VINAYAK Hair & Skin Studio!`
+     ? `Hello ${b.name}, your ₹${b.payment_amount} advance payment${b.payment_utr ? ` (UTR: ${b.payment_utr})` : ''} is verified and your appointment for ${serviceName(b.service)} on ${b.date} at ${formatTime(b.start||'10:00')} is CONFIRMED at VINAYAK Hair & Skin Studio!`
      : `Hello ${b.name}, this is VINAYAK Hair & Skin Studio regarding your appointment for ${serviceName(b.service)} on ${b.date} at ${formatTime(b.start||'10:00')}.`;
     waLink.href = `https://wa.me/${waNum}?text=${encodeURIComponent(waText)}`;
     waLink.target = '_blank';
@@ -363,7 +363,7 @@ async function refresh(){
     payRow.style.alignItems = 'center';
     payRow.style.gap = '8px';
     payRow.style.flexWrap = 'wrap';
-    const payInfo = element('strong', `💰 Advance: ₹${b.payment_amount} · UTR: ${b.payment_utr || '—'}`);
+    const payInfo = element('strong', `💰 Advance: ₹${b.payment_amount} · ${b.payment_utr ? 'UTR: ' + b.payment_utr : 'Paid via UPI QR (no UTR)'}`);
     payInfo.style.fontSize = '12px';
     const pStatus = b.payment_status || 'pending_verification';
     const pLabel = pStatus === 'verified' ? 'PAID · VERIFIED' : pStatus === 'rejected' ? 'PAYMENT REJECTED' : 'PENDING VERIFICATION';

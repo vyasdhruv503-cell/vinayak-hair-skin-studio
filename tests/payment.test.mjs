@@ -98,9 +98,17 @@ test('UPI advance payment configuration, UTR validation, duplicate prevention an
     const custCookie = token(await api('/api/customer/register', 'POST', {username: 'pay-user', name: 'Pay User', phone: '9876543210', password: custPass}));
     const slot1 = await (await api('/api/owner/slots', 'POST', {service: 'haircut', date: '2030-05-01', start: '10:00', end: '10:30'}, ownerCookie)).json();
     const slot2 = await (await api('/api/owner/slots', 'POST', {service: 'hair-spa', date: '2030-05-01', start: '11:00', end: '12:00'}, ownerCookie)).json();
+    const slot3 = await (await api('/api/owner/slots', 'POST', {service: 'special-cut', date: '2030-05-01', start: '12:30', end: '13:00'}, ownerCookie)).json();
 
-    // Missing UTR rejected when UPI is enabled
-    assert.equal((await api('/api/bookings', 'POST', {slot: slot1.id, name: 'Pay User', phone: '9876543210', notes: ''}, custCookie)).status, 400);
+    // Invalid short UTR rejected with 400
+    assert.equal((await api('/api/bookings', 'POST', {slot: slot1.id, name: 'Pay User', phone: '9876543210', notes: '', utr: 'bad'}, custCookie)).status, 400);
+
+    // Blank UTR (QR scan payment without entering UTR) succeeds and stays pending_payment
+    const bQrRes = await api('/api/bookings', 'POST', {slot: slot3.id, name: 'Pay User', phone: '9876543210', notes: ''}, custCookie);
+    assert.equal(bQrRes.status, 201);
+    const bQr = await bQrRes.json();
+    assert.equal(bQr.status, 'pending_payment');
+    assert.deepEqual(bQr.payment, {amount: 150, utr: '', status: 'pending_verification'});
 
     // Valid UTR accepted for ₹100 haircut, but booking remains pending_payment until owner verifies
     const b1Res = await api('/api/bookings', 'POST', {slot: slot1.id, name: 'Pay User', phone: '9876543210', notes: '', utr: '432198765432'}, custCookie);
@@ -115,12 +123,12 @@ test('UPI advance payment configuration, UTR validation, duplicate prevention an
     // Duplicate UTR rejected
     assert.equal((await api('/api/bookings', 'POST', {slot: slot2.id, name: 'Pay User', phone: '9876543210', notes: '', utr: '432198765432'}, custCookie)).status, 409);
 
-    // Expensive service charges ₹200 advance and stays pending_payment
-    const b2Res = await api('/api/bookings', 'POST', {slot: slot2.id, name: 'Pay User', phone: '9876543210', notes: '', utr: '998877665544'}, custCookie);
+    // Expensive service charges ₹200 advance (also works with blank UTR alongside another blank-UTR booking)
+    const b2Res = await api('/api/bookings', 'POST', {slot: slot2.id, name: 'Pay User', phone: '9876543210', notes: '', utr: ''}, custCookie);
     assert.equal(b2Res.status, 201);
     const b2 = await b2Res.json();
     assert.equal(b2.status, 'pending_payment');
-    assert.deepEqual(b2.payment, {amount: 200, utr: '998877665544', status: 'pending_verification'});
+    assert.deepEqual(b2.payment, {amount: 200, utr: '', status: 'pending_verification'});
 
     // Owner rejects b1 payment -> booking becomes cancelled and slot1 reopens!
     const rejRes = await api('/api/owner/payment-status', 'POST', {id: b1.id, status: 'rejected'}, ownerCookie);
@@ -148,7 +156,7 @@ test('UPI advance payment configuration, UTR validation, duplicate prevention an
     const verifiedBooking = ownerBookings.find(x => x.id === b2.id);
     assert.equal(verifiedBooking.status, 'confirmed');
     assert.equal(verifiedBooking.payment_amount, 200);
-    assert.equal(verifiedBooking.payment_utr, '998877665544');
+    assert.equal(verifiedBooking.payment_utr, '');
     assert.equal(verifiedBooking.payment_status, 'verified');
 
     const custBookings = await (await api('/api/customer/bookings', 'GET', undefined, custCookie)).json();

@@ -396,11 +396,8 @@ async function route(req: Request, context: Context): Promise<Response> {
 
     const payConfig = await currentPaymentConfig();
     const utr = typeof v.utr === "string" ? v.utr.trim().toUpperCase() : "";
-    if (payConfig.enabled && !UTR_RE.test(utr)) {
-      fail(400, "Enter a valid UPI Transaction ID / UTR (8–35 letters or digits) after completing the advance payment.");
-    }
-    if (!payConfig.enabled && utr && !UTR_RE.test(utr)) {
-      fail(400, "Enter a valid UPI Transaction ID / UTR (8–35 letters or digits).");
+    if (utr && !UTR_RE.test(utr)) {
+      fail(400, "Enter a valid UPI Transaction ID / UTR (8–35 letters or digits), or leave it blank if you paid via QR.");
     }
 
     let booking: Record<string, any>;

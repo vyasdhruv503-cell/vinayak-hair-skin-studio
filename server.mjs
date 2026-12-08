@@ -215,8 +215,7 @@ const server=http.createServer(async(req,res)=>{try{
    if(email.length>254||(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))||(v.whatsappOptIn!==undefined&&typeof v.whatsappOptIn!=='boolean'))fail(400,'Enter a valid email address and notification preference.');
    if(!configured())fail(503,'The owner has not opened bookings yet.');
    const payConfig=currentPaymentConfig(),utr=typeof v.utr==='string'?v.utr.trim().toUpperCase():'';
-   if(payConfig.enabled&&!UTR_RE.test(utr))fail(400,'Enter a valid UPI Transaction ID / UTR (8–35 letters or digits) after completing the advance payment.');
-   if(!payConfig.enabled&&utr&&!UTR_RE.test(utr))fail(400,'Enter a valid UPI Transaction ID / UTR (8–35 letters or digits).');
+   if(utr&&!UTR_RE.test(utr))fail(400,'Enter a valid UPI Transaction ID / UTR (8–35 letters or digits), or leave it blank if you paid via QR.');
    let booking;db.exec('BEGIN IMMEDIATE');try{
     const s=row('SELECT * FROM slots WHERE id=?',v.slot);if(!s||s.start<'07:30'||s.end>'21:30'||instant(s.date,s.start)<=Date.now())fail(409,'This appointment is no longer available.');
     if(row("SELECT id FROM bookings WHERE slot_id=? AND status IN ('confirmed','pending_payment')",s.id))fail(409,'That slot was just booked. Please choose another.');
