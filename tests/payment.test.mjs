@@ -36,6 +36,24 @@ test('Pure-JS QR generator builds valid square matrices with finder patterns for
   // Top-right and bottom-left finder centers must be dark
   assert.equal(m[3][m.length - 4], 1);
   assert.equal(m[m.length - 4][3], 1);
+
+  // Version 7 (107-122 bytes -> 45x45) and Version 8 (123-152 bytes -> 49x49) must draw timing-row alignment patterns
+  const v7Upi = 'upi://pay?pa=9714100910@fam&pn=VINAYAK%20Hair%20and%20Skin%20Studio&am=150&cu=INR&tn=Vinayak%20Special%20haircut';
+  const m7 = qrMatrix(v7Upi);
+  assert.equal(m7.length, 45);
+  assert.equal(m7[6][22], 1);
+  assert.equal(m7[5][22], 0);
+  assert.equal(m7[4][22], 1);
+  assert.equal(m7[22][6], 1);
+  assert.equal(m7[22][5], 0);
+  assert.equal(m7[22][4], 1);
+
+  const v8Upi = 'upi://pay?pa=9714100910@fam&pn=VINAYAK%20Hair%20and%20Skin%20Studio&am=200&cu=INR&tn=Vinayak%20Nanoplastia%20hair%20treatment';
+  const m8 = qrMatrix(v8Upi);
+  assert.equal(m8.length, 49);
+  assert.equal(m8[6][24], 1);
+  assert.equal(m8[5][24], 0);
+  assert.equal(m8[4][24], 1);
 });
 
 test('UPI advance payment configuration, UTR validation, duplicate prevention and owner verification', {timeout: 30000}, async () => {

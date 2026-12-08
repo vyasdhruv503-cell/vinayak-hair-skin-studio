@@ -40,10 +40,13 @@ function updatePaymentBox(){
  $('#upi-advance-note').textContent=s.price&&s.price<200
   ?`Pay ₹${amt} booking advance via UPI (GPay, PhonePe, Paytm, BHIM) to reserve your slot.`
   :`For this service, pay ₹${amt} advance via UPI (GPay, PhonePe, Paytm, BHIM) to reserve your slot. Remaining balance is payable at the studio.`;
- const upiUrl='upi://pay?'+new URLSearchParams({pa:paymentConfig.upiId,pn:paymentConfig.payeeName||'VINAYAK Hair & Skin Studio',am:String(amt),cu:'INR',tn:'Vinayak '+s.name}).toString().replace(/\+/g,'%20');
+ const upiIdSafe=encodeURIComponent(paymentConfig.upiId).replace(/%40/g,'@');
+ const payeeSafe=encodeURIComponent((paymentConfig.payeeName||'VINAYAK Studio').replace(/&/g,'and'));
+ const noteSafe=encodeURIComponent('Vinayak '+s.name);
+ const upiUrl=`upi://pay?pa=${upiIdSafe}&pn=${payeeSafe}&am=${amt}&cu=INR&tn=${noteSafe}`;
  $('#upi-id-text').textContent=paymentConfig.upiId;
  $('#upi-app-link').href=upiUrl;
- $('#upi-qr-wrap').replaceChildren(qrSvg(upiUrl,180));
+ $('#upi-qr-wrap').replaceChildren(qrSvg(upiUrl,220));
 }
 if($('#copy-upi-btn')){$('#copy-upi-btn').onclick=async()=>{if(!paymentConfig.upiId)return;try{await navigator.clipboard.writeText(paymentConfig.upiId);$('#copy-upi-btn').textContent='Copied ✓';setTimeout(()=>{$('#copy-upi-btn').textContent='Copy';},2000);}catch{}};}
 let request=0;

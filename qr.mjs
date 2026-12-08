@@ -173,7 +173,7 @@ function createMatrix(version, codewords) {
   const coords = ALIGN_COORDS[version];
   for (const r0 of coords) {
     for (const c0 of coords) {
-      if (reserved[r0][c0]) continue;
+      if ((r0 <= 8 && c0 <= 8) || (r0 <= 8 && c0 >= size - 8) || (r0 >= size - 8 && c0 <= 8)) continue;
       for (let r = -2; r <= 2; r++) {
         for (let c = -2; c <= 2; c++) {
           setFixed(r0 + r, c0 + c, Math.max(Math.abs(r), Math.abs(c)) !== 1 ? 1 : 0);
@@ -292,18 +292,23 @@ function createMatrix(version, codewords) {
   return bestGrid;
 }
 
-export function qrSvg(text, pixelSize = 188) {
+export function qrSvg(text, pixelSize = 220) {
   const bytes = new TextEncoder().encode(text);
   const { version, codewords } = buildCodewords(bytes);
   const matrix = createMatrix(version, codewords);
   const n = matrix.length;
-  const quiet = 2;
+  const quiet = 4;
   const total = n + quiet * 2;
   let path = '';
   for (let r = 0; r < n; r++) {
-    for (let c = 0; c < n; c++) {
+    let c = 0;
+    while (c < n) {
       if (matrix[r][c] === 1) {
-        path += `M${c + quiet},${r + quiet}h1v1h-1z`;
+        const start = c;
+        while (c < n && matrix[r][c] === 1) c++;
+        path += `M${start + quiet},${r + quiet}h${c - start}v1h-${c - start}z`;
+      } else {
+        c++;
       }
     }
   }
@@ -311,8 +316,12 @@ export function qrSvg(text, pixelSize = 188) {
   svg.setAttribute('viewBox', `0 0 ${total} ${total}`);
   svg.setAttribute('width', String(pixelSize));
   svg.setAttribute('height', String(pixelSize));
+  svg.setAttribute('shape-rendering', 'crispEdges');
   svg.setAttribute('role', 'img');
   svg.setAttribute('aria-label', 'UPI payment QR code');
+  svg.style.display = 'block';
+  svg.style.maxWidth = '100%';
+  svg.style.height = 'auto';
   const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
   bg.setAttribute('width', String(total));
   bg.setAttribute('height', String(total));
