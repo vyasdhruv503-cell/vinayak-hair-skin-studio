@@ -18,20 +18,43 @@ async function resolveClientId() {
       const data = await response.json();
       if (data && 'clientId' in data) return data.clientId;
     }
+    if (response.status !== 404) return null;
   } catch {
-    // API not reachable (e.g. Netlify static hosting)
+    // API not reachable (e.g. static hosting fallback)
   }
   return FALLBACK_CLIENT_ID;
+}
+
+async function isSignedInCustomer() {
+  try {
+    const response = await fetch('/api/customer/profile');
+    if (response.ok) return true;
+    if (response.status === 401) {
+      localStorage.removeItem('vinayak_customer');
+      return false;
+    }
+  } catch {
+    // API not reachable
+  }
+  return Boolean(localStorage.getItem('vinayak_customer'));
 }
 
 const profileArea = document.querySelector('#google-signin');
 const profileMessage = document.querySelector('#google-login-message');
 const bookingArea = document.querySelector('#booking-google-signin');
 
+function setStatusMessage(text) {
+  if (profileMessage) profileMessage.textContent = text;
+}
+
 window.handleGoogleCredentialResponse = async function (result) {
-  if (profileMessage) profileMessage.textContent = 'Signing in with Google…';
+  setStatusMessage('Signing in with Google…');
   try {
+    if (!result?.credential) throw Error('Google sign-in did not return a credential.');
+
     let signedInSuccessfully = false;
+    let useStaticFallback = false;
+
     try {
       const signedIn = await fetch('/api/customer/google-login', {
         method: 'POST',
@@ -39,16 +62,27 @@ window.handleGoogleCredentialResponse = async function (result) {
         body: JSON.stringify({credential: result.credential})
       });
       if (signedIn.ok) {
+        localStorage.removeItem('vinayak_customer');
+        const profileCheck = await fetch('/api/customer/profile');
+        if (profileCheck.status === 401) {
+          throw Error('Google sign-in succeeded, but your browser blocked the session cookie. Please enable cookies for this site and try again.');
+        }
         signedInSuccessfully = true;
-      } else if (signedIn.status !== 404) {
+      } else if (signedIn.status === 404) {
+        useStaticFallback = true;
+      } else {
         const data = await signedIn.json().catch(() => ({}));
         throw Error(data.error || 'Google sign-in failed.');
       }
     } catch (err) {
-      if (err.message && err.message.includes('Google sign-in failed')) throw err;
+      if (err?.name === 'TypeError') {
+        useStaticFallback = true;
+      } else {
+        throw err;
+      }
     }
 
-    if (!signedInSuccessfully) {
+    if (!signedInSuccessfully && useStaticFallback) {
       const payload = parseGoogleJwt(result.credential);
       if (payload && payload.sub) {
         const customer = {
@@ -78,7 +112,7 @@ window.handleGoogleCredentialResponse = async function (result) {
       throw Error('Google sign-in could not be completed.');
     }
   } catch (error) {
-    if (profileMessage) profileMessage.textContent = error.message;
+    setStatusMessage(error.message || 'Google sign-in failed.');
   }
 };
 
@@ -86,21 +120,13 @@ if (profileArea || bookingArea) {
   try {
     const clientId = await resolveClientId();
     if (clientId) {
-      const ensureScript = () => {
-        if (!window.google?.accounts?.id) {
-          const script = document.createElement('script');
-          script.src = 'https://accounts.google.com/gsi/client';
-          script.async = true;
-          script.defer = true;
-          script.onload = initGsi;
-          document.head.append(script);
-        } else {
-          initGsi();
-        }
-      };
+      const showBookingGoogle = bookingArea ? !(await isSignedInCustomer()) : false;
 
       const initGsi = () => {
-        if (!window.google?.accounts?.id) return;
+        if (!window.google?.accounts?.id) {
+          setStatusMessage('Google sign-in could not load. Please use your username instead.');
+          return;
+        }
         window.google.accounts.id.initialize({
           client_id: clientId,
           callback: window.handleGoogleCredentialResponse
@@ -109,7 +135,8 @@ if (profileArea || bookingArea) {
         if (profileArea) {
           profileArea.hidden = false;
           const buttonEl = document.querySelector('#google-button');
-          if (buttonEl && !buttonEl.hasChildNodes()) {
+          if (buttonEl) {
+            buttonEl.replaceChildren();
             window.google.accounts.id.renderButton(buttonEl, {
               type: 'standard',
               theme: 'outline',
@@ -121,23 +148,37 @@ if (profileArea || bookingArea) {
           }
         }
 
-        if (bookingArea) {
-          const stored = localStorage.getItem('vinayak_customer');
-          if (!stored) {
-            bookingArea.hidden = false;
-            const bookingBtn = document.querySelector('#booking-google-button');
-            if (bookingBtn && !bookingBtn.hasChildNodes()) {
-              window.google.accounts.id.renderButton(bookingBtn, {
-                type: 'standard',
-                theme: 'outline',
-                size: 'large',
-                text: 'signin_with',
-                shape: 'rectangular',
-                width: Math.min(280, bookingBtn.clientWidth || 280)
-              });
-            }
+        if (bookingArea && showBookingGoogle) {
+          bookingArea.hidden = false;
+          const bookingBtn = document.querySelector('#booking-google-button');
+          if (bookingBtn) {
+            bookingBtn.replaceChildren();
+            window.google.accounts.id.renderButton(bookingBtn, {
+              type: 'standard',
+              theme: 'outline',
+              size: 'large',
+              text: 'signin_with',
+              shape: 'rectangular',
+              width: Math.min(280, bookingBtn.clientWidth || 280)
+            });
           }
         }
+      };
+
+      const ensureScript = () => {
+        if (window.google?.accounts?.id) {
+          initGsi();
+          return;
+        }
+        const script = document.createElement('script');
+        script.src = 'https://accounts.google.com/gsi/client';
+        script.async = true;
+        script.onload = initGsi;
+        script.onerror = () => {
+          if (profileArea) profileArea.hidden = false;
+          setStatusMessage('Google sign-in could not load. Please use your username instead.');
+        };
+        document.head.append(script);
       };
 
       if (document.readyState === 'loading') {
@@ -147,6 +188,6 @@ if (profileArea || bookingArea) {
       }
     }
   } catch (error) {
-    if (profileMessage) profileMessage.textContent = error.message;
+    setStatusMessage(error.message);
   }
 }

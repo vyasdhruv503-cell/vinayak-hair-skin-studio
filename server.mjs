@@ -122,7 +122,7 @@ const server=http.createServer(async(req,res)=>{try{
   }
   if(u.pathname==='/api/customer/logout'&&req.method==='POST'){customerSessions.delete(customerToken(req));return json(res,200,{ok:true},{'Set-Cookie':customerCookie('',0)});}
   if(u.pathname==='/api/customer/profile'&&req.method==='GET'){const c=customerFor(req,true);return json(res,200,{customer:c});}
-  if(u.pathname==='/api/customer/profile'&&req.method==='PUT'){const c=customerFor(req,true),v=await body(req);customerDetails(v);run('UPDATE customers SET name=?,phone=? WHERE id=?',v.name.trim(),v.phone.trim(),c.id);return json(res,200,{customer:row('SELECT id,username,name,phone,created FROM customers WHERE id=?',c.id)});}
+  if(u.pathname==='/api/customer/profile'&&req.method==='PUT'){const c=customerFor(req,true),v=await body(req);customerDetails(v);run('UPDATE customers SET name=?,phone=? WHERE id=?',v.name.trim(),v.phone.trim(),c.id);return json(res,200,{customer:row(`SELECT c.id,c.username,c.name,c.phone,c.email,c.created,CASE WHEN g.sub IS NOT NULL THEN 'google' ELSE 'password' END AS provider FROM customers c LEFT JOIN google_accounts g ON g.customer_id=c.id WHERE c.id=?`,c.id)});}
   if(u.pathname==='/api/customer/bookings'&&req.method==='GET'){const c=customerFor(req,true);return json(res,200,query('SELECT b.id,b.name,b.status,b.created,s.service,s.date,s.start,s.end FROM bookings b JOIN slots s ON s.id=b.slot_id WHERE b.customer_id=? ORDER BY s.date DESC,s.start DESC',c.id));}
   if(u.pathname==='/api/login'&&req.method==='POST'){
    const v=await body(req),ip=req.socket.remoteAddress,attempt=attempts.get(ip)||{count:0,until:0};if(attempt.until>Date.now())fail(429,'Too many attempts. Try again in 15 minutes.');

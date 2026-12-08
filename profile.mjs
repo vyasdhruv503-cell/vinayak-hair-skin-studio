@@ -8,10 +8,11 @@ async function api(url,method='GET',body){const r=await fetch(url,{method,header
 function profileIntro(signedIn){document.body.classList.toggle('is-signed-in',signedIn);$('.intro .eyebrow').textContent=signedIn?'YOUR VINAYAK ACCOUNT':'CUSTOMER PROFILE';$('.intro h1').textContent=signedIn?'My profile':'Your space at Vinayak.';$('.intro p').textContent=signedIn?'Your details, your appointments. All in one place.':'Sign in to manage your details and appointments.';}
 function passwordVisibility(show){auth.elements.password.type=show?'text':'password';$('#password-toggle').textContent=show?'Hide':'Show';$('#password-toggle').setAttribute('aria-pressed',String(show));$('#password-toggle').setAttribute('aria-label',show?'Hide password':'Show password');}
 $('#password-toggle').onclick=()=>passwordVisibility(auth.elements.password.type==='password');
+auth.elements.username.addEventListener('blur',e=>{e.target.value=e.target.value.trim();});
 function accountMode(next){mode=next;$('#auth-error').textContent='';const register=mode==='register';$('#register-fields').hidden=!register;auth.elements.name.disabled=!register;auth.elements.phone.disabled=!register;auth.elements.name.required=register;auth.elements.phone.required=register;auth.elements.password.minLength=register?12:1;auth.elements.password.autocomplete=register?'new-password':'current-password';$('#password-tip').hidden=!register;$('#auth-title').textContent=register?'A profile, just for you.':'Welcome back.';$('#auth-submit').textContent=bookingIntent.get('booking')==='1'?(register?'Create profile & continue ↗':'Sign in & continue ↗'):(register?'Create my profile ↗':'Sign in to your profile ↗');$('#login-tab').setAttribute('aria-selected',String(!register));$('#register-tab').setAttribute('aria-selected',String(register));}
 $('#login-tab').onclick=()=>{accountMode('login');$('#username-tip').hidden=true;passwordVisibility(false)};$('#register-tab').onclick=()=>{accountMode('register');$('#username-tip').hidden=false;passwordVisibility(false)};
-auth.onsubmit=async e=>{e.preventDefault();$('#auth-error').textContent='';$('#auth-submit').disabled=true;try{const data=Object.fromEntries(new FormData(auth));await api('/api/customer/'+mode,'POST',data);auth.reset();await load();}catch(e){$('#auth-error').textContent=e.message;}finally{$('#auth-submit').disabled=false}};
-function showCustomer(){profileIntro(true);const initials=customer.name.trim().split(/\s+/).slice(0,2).map(s=>s[0]).join('').toUpperCase();$('#avatar').textContent=initials;$('#customer-name').textContent=customer.name;$('#customer-username').textContent=customer.provider==='google'?'Google account':'@'+customer.username;$('#customer-phone').textContent=customer.phone||'No phone number added';const phoneRow=$('#customer-phone')?.closest('.contact-row');if(phoneRow)phoneRow.hidden=false;if(customer.email){const em=$('#customer-email');if(em){em.textContent=customer.email;const er=$('#email-row');if(er)er.hidden=false;}}$('#customer-since').textContent='Member since '+new Date(customer.created).toLocaleDateString('en-IN',{year:'numeric',month:'long',timeZone:'Asia/Kolkata'});}
+auth.onsubmit=async e=>{e.preventDefault();$('#auth-error').textContent='';$('#auth-submit').disabled=true;try{auth.elements.username.value=auth.elements.username.value.trim();const data=Object.fromEntries(new FormData(auth));await api('/api/customer/'+mode,'POST',data);localStorage.removeItem('vinayak_customer');auth.reset();await load({fromLogin:true});}catch(e){$('#auth-error').textContent=e.message;}finally{$('#auth-submit').disabled=false}};
+function showCustomer(){profileIntro(true);const initials=(customer.name||'V').trim().split(/\s+/).slice(0,2).map(s=>s[0]||'').join('').toUpperCase()||'V';$('#avatar').textContent=initials;$('#customer-name').textContent=customer.name;$('#customer-username').textContent=customer.provider==='google'?'Google account':'@'+customer.username;$('#customer-phone').textContent=customer.phone||'No phone number added';const phoneRow=$('#customer-phone')?.closest('.contact-row');if(phoneRow)phoneRow.hidden=false;const em=$('#customer-email'),er=$('#email-row');if(em&&er){em.textContent=customer.email||'';er.hidden=!customer.email;}$('#customer-since').textContent='Member since '+new Date(customer.created).toLocaleDateString('en-IN',{year:'numeric',month:'long',timeZone:'Asia/Kolkata'});}
 function make(tag,text,cls){const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e;}
 const endTime=b=>new Date(`${b.date}T${b.end}:00+05:30`).getTime();
 const upcoming=b=>b.status==='confirmed'&&endTime(b)>Date.now();
@@ -28,27 +29,36 @@ function render(){
   const details=make('details','');details.append(make('summary','Booking details'),make('p','With the salon owner · Booked for '+b.name),make('small','Reference: '+b.id));if(!cancelled){const location=make('a','Open salon location in Google Maps ↗','button subtle');location.href=salonMapsUrl;location.target='_blank';location.rel='noopener noreferrer';location.style.marginTop='14px';details.append(location);}article.append(row,when,details);area.append(article);
  }
 }
-async function load(){
+async function load({fromLogin=false}={}){
  try{
   const v=await api('/api/customer/profile');
   customer=v.customer;
+  localStorage.removeItem('vinayak_customer');
   if(resumeBooking())return;
   $('#auth').hidden=true;$('#dashboard').hidden=false;showCustomer();$('#appointments').textContent='Loading your appointments…';$('#booking-stats').replaceChildren();
   try{bookings=await api('/api/customer/bookings');}catch{bookings=JSON.parse(localStorage.getItem('vinayak_bookings')||'[]');}
   render();$('#profile-error').textContent='';
  }catch(e){
-  const local=localStorage.getItem('vinayak_customer');
-  if(local){
-   try{
-    customer=JSON.parse(local);
-    if(resumeBooking())return;
-    $('#auth').hidden=true;$('#dashboard').hidden=false;showCustomer();
-    bookings=JSON.parse(localStorage.getItem('vinayak_bookings')||'[]');
-    render();
-    return;
-   }catch{}
+  if(e.status===401){
+   localStorage.removeItem('vinayak_customer');
+   customer=null;bookings=[];profileIntro(false);$('#auth').hidden=false;$('#dashboard').hidden=true;$('#edit-panel').hidden=true;
+   if(fromLogin)$('#auth-error').textContent='Sign-in succeeded, but your browser blocked the session cookie. Please allow cookies for this site and try again.';
+   return;
   }
-  if(e.status===401||e.status===404){customer=null;bookings=[];profileIntro(false);$('#auth').hidden=false;$('#dashboard').hidden=true;$('#edit-panel').hidden=true;}
+  if(e.status===404||!e.status){
+   const local=localStorage.getItem('vinayak_customer');
+   if(local){
+    try{
+     customer=JSON.parse(local);
+     if(resumeBooking())return;
+     $('#auth').hidden=true;$('#dashboard').hidden=false;showCustomer();
+     bookings=JSON.parse(localStorage.getItem('vinayak_bookings')||'[]');
+     render();
+     return;
+    }catch{}
+   }
+   customer=null;bookings=[];profileIntro(false);$('#auth').hidden=false;$('#dashboard').hidden=true;$('#edit-panel').hidden=true;
+  }
   else if(customer)$('#profile-error').textContent=e.message;
   else $('#auth-error').textContent='Could not load your profile. Please try again.';
  }
@@ -61,6 +71,7 @@ edit.onsubmit=async e=>{
   try{
    customer=(await api('/api/customer/profile','PUT',Object.fromEntries(new FormData(edit)))).customer;
   }catch(err){
+   if(err.status&&err.status!==404)throw err;
    if(customer){
     customer.name=edit.elements.name.value.trim();
     customer.phone=edit.elements.phone.value.trim();
@@ -74,6 +85,6 @@ edit.onsubmit=async e=>{
 $('#logout').onclick=async()=>{
  localStorage.removeItem('vinayak_customer');
  try{await api('/api/customer/logout','POST',{});}catch{}
- customer=null;bookings=[];profileIntro(false);passwordVisibility(false);$('#username-tip').hidden=true;$('#edit-panel').hidden=true;$('#dashboard').hidden=true;$('#auth').hidden=false;accountMode('login');
+ customer=null;bookings=[];profileIntro(false);passwordVisibility(false);$('#username-tip').hidden=true;$('#edit-panel').hidden=true;$('#dashboard').hidden=true;$('#auth').hidden=false;if($('#email-row'))$('#email-row').hidden=true;accountMode('login');
 };
-$('#refresh').onclick=load;await load();
+$('#refresh').onclick=()=>load();await load();

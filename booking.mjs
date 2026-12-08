@@ -4,8 +4,9 @@ const $=s=>document.querySelector(s),form=$('#booking-form'),dialog=$('#booking'
 const dateIST=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const time=t=>new Date('2000-01-01T'+t+':00+05:30').toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'numeric',minute:'2-digit'});
 let signedInCustomer=null;
-try{const r=await fetch('/api/customer/profile');if(r.ok)signedInCustomer=(await r.json()).customer;}catch{}
-if(!signedInCustomer){
+let profileStatus=0;
+try{const r=await fetch('/api/customer/profile');profileStatus=r.status;if(r.ok){signedInCustomer=(await r.json()).customer;localStorage.removeItem('vinayak_customer');}else if(r.status===401){localStorage.removeItem('vinayak_customer');}}catch{}
+if(!signedInCustomer&&profileStatus!==401){
  try{const local=localStorage.getItem('vinayak_customer');if(local)signedInCustomer=JSON.parse(local);}catch{}
 }
 const accountNote=document.createElement('p');accountNote.className='booking-intro';
@@ -101,7 +102,7 @@ async function plannerSlots(){
   let slots=[];
   if(r.ok)slots=await r.json();
   else if(r.status===404){
-   const ownerSlots=JSON.parse(localStorage.getItem('vinayak_owner_slots')||'[]').filter(x=>x.service===s.id&&x.date===form.elements.date.value);
+   const ownerSlots=JSON.parse(localStorage.getItem('vinayak_owner_slots')||'[]').filter(x=>x.service===service&&x.date===date);
    slots=ownerSlots.length?ownerSlots:[{id:'slot-1000',start:'10:00',end:'10:30'},{id:'slot-1130',start:'11:30',end:'12:00'},{id:'slot-1400',start:'14:00',end:'14:30'},{id:'slot-1600',start:'16:00',end:'16:30'},{id:'slot-1730',start:'17:30',end:'18:00'},{id:'slot-1900',start:'19:00',end:'19:30'}];
   }
   else throw Error();
