@@ -202,9 +202,14 @@ const server=http.createServer(async(req,res)=>{try{
   }
   if(u.pathname==='/api/slots'&&req.method==='GET'){
    const srv=u.searchParams.get('service')||'',dt=u.searchParams.get('date')||'';
-   const raw=dt
-    ?query(`SELECT s.id,s.date,s.start,s.end,s.service FROM slots s WHERE s.service=? AND s.date=? AND NOT EXISTS(SELECT 1 FROM bookings b WHERE b.slot_id=s.id AND b.status IN ('confirmed','pending_payment')) ORDER BY s.start`,srv,dt)
-    :query(`SELECT s.id,s.date,s.start,s.end,s.service FROM slots s WHERE s.service=? AND NOT EXISTS(SELECT 1 FROM bookings b WHERE b.slot_id=s.id AND b.status IN ('confirmed','pending_payment')) ORDER BY s.date,s.start`,srv);
+   const baseFilter="NOT EXISTS(SELECT 1 FROM bookings b WHERE b.slot_id=s.id AND b.status IN ('confirmed','pending_payment'))";
+   const raw=srv&&dt
+    ?query(`SELECT s.id,s.date,s.start,s.end,s.service FROM slots s WHERE s.service=? AND s.date=? AND ${baseFilter} ORDER BY s.start`,srv,dt)
+    :srv
+     ?query(`SELECT s.id,s.date,s.start,s.end,s.service FROM slots s WHERE s.service=? AND ${baseFilter} ORDER BY s.date,s.start`,srv)
+     :dt
+      ?query(`SELECT s.id,s.date,s.start,s.end,s.service FROM slots s WHERE s.date=? AND ${baseFilter} ORDER BY s.start`,dt)
+      :query(`SELECT s.id,s.date,s.start,s.end,s.service FROM slots s WHERE ${baseFilter} ORDER BY s.date,s.start`);
    const list=raw.filter(s=>s.start>='07:30'&&s.end<='21:30'&&instant(s.date,s.start)>Date.now());return json(res,200,list);
   }
   if(u.pathname==='/api/bookings'&&req.method==='POST'){
@@ -224,7 +229,9 @@ const server=http.createServer(async(req,res)=>{try{
     const paymentAmount=payConfig.enabled?advanceAmount(serviceObj):0;
     const paymentStatus=payConfig.enabled?'pending_verification':'not_required';
     const bookingStatus=payConfig.enabled?'pending_payment':'confirmed';
-    const id=randomUUID();run('INSERT INTO bookings(id,slot_id,name,phone,notes,created,customer_id,email,status,payment_amount,payment_utr,payment_status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',id,s.id,v.name.trim(),v.phone.trim(),v.notes,new Date().toISOString(),customer.id,email,bookingStatus,paymentAmount,payConfig.enabled?utr:'',paymentStatus);db.exec('COMMIT');booking={...s,id,name:v.name.trim(),phone:v.phone.trim(),notes:v.notes,slot_id:s.id,reference:id,status:bookingStatus,payment:{amount:paymentAmount,utr:payConfig.enabled?utr:'',status:paymentStatus}};
+    const id=randomUUID();run('INSERT INTO bookings(id,slot_id,name,phone,notes,created,customer_id,email,status,payment_amount,payment_utr,payment_status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',id,s.id,v.name.trim(),v.phone.trim(),v.notes,new Date().toISOString(),customer.id,email,bookingStatus,paymentAmount,payConfig.enabled?utr:'',paymentStatus);
+    if(!customer.phone)run('UPDATE customers SET phone=? WHERE id=?',v.phone.trim(),customer.id);
+    db.exec('COMMIT');booking={...s,id,name:v.name.trim(),phone:v.phone.trim(),notes:v.notes,slot_id:s.id,reference:id,status:bookingStatus,payment:{amount:paymentAmount,utr:payConfig.enabled?utr:'',status:paymentStatus}};
    }catch(e){db.exec('ROLLBACK');throw e;}
    const notification=booking.status==='confirmed'?await sendBookingNotifications({...booking,service:services.find(s=>s.id===booking.service).name},{email,whatsappOptIn:v.whatsappOptIn===true}):{whatsapp:'pending_payment',email:'pending_payment'};
    return json(res,201,{...booking,locationUrl:salonMapsUrl,notification});

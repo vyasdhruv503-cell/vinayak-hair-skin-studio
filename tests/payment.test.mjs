@@ -135,6 +135,7 @@ test('UPI advance payment configuration, UTR validation, duplicate prevention an
     assert.equal(rejRes.status, 200);
     assert.equal((await rejRes.json()).bookingStatus, 'cancelled');
     assert.equal((await (await api('/api/slots?service=haircut&date=2030-05-01')).json()).length, 1);
+    assert.equal((await (await api('/api/slots')).json()).length, 1);
 
     // Customer live status endpoint reflects pending_payment before verification
     const statusBefore = await api('/api/bookings/status?id=' + b2.id, 'GET', undefined, custCookie);

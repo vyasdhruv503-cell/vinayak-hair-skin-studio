@@ -5,6 +5,15 @@ const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'n
 const serviceName=id=>services.find(s=>s.id===id)?.name||id;
 const formatTime=t=>new Date('2000-01-01T'+t+':00+05:30').toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'numeric',minute:'2-digit'});
 services.forEach(s=>form.elements.service.add(new Option(s.name,s.id)));form.elements.date.min=today();form.elements.date.value=today();$('#filter-date').value='';
+document.querySelectorAll('#slot-duration-presets [data-mins]').forEach(btn=>{
+ btn.onclick=()=>{
+  const start=form.elements.start.value||'10:00';
+  if(!form.elements.start.value)form.elements.start.value=start;
+  const [h,m]=start.split(':').map(Number);
+  const total=Math.min(21*60+30,h*60+m+Number(btn.dataset.mins));
+  form.elements.end.value=String(Math.floor(total/60)).padStart(2,'0')+':'+String(total%60).padStart(2,'0');
+ };
+});
 
 async function api(url,method='GET',body){
  const r=await fetch(url,{method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});
