@@ -1,3 +1,4 @@
+const section = document.querySelector('#salon-photos');
 const grid = document.querySelector('#home-salon-photos');
 if (grid) {
   try {
@@ -6,6 +7,11 @@ if (grid) {
     const photos = await response.json();
     if (!Array.isArray(photos)) throw new Error('Invalid gallery');
     if (photos.length) {
+      const heroImg = document.querySelector('#hero-photo');
+      if (heroImg && photos[0]?.url) {
+        heroImg.src = photos[0].url;
+        heroImg.alt = photos[0].title || heroImg.alt;
+      }
       const cards = photos.slice(0, 3).map(photo => {
         const figure = document.createElement('figure');
         const link = document.createElement('a');
@@ -25,8 +31,11 @@ if (grid) {
         return figure;
       });
       grid.replaceChildren(...cards);
+      if (section) section.hidden = false;
+    } else if (section) {
+      section.hidden = true;
     }
   } catch {
-    grid.querySelector('p').textContent = 'Our salon photos will be available here soon. You can also visit the gallery.';
+    if (section) section.hidden = true;
   }
 }
